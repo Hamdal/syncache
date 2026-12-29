@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING**: `ScopedSyncache.clearPendingMutations()` is now the
+  **scoped** reset — it discards only that scope's pending mutations and
+  deletes their outbox records, returning `Future<int>` (the count, after
+  the deletes land). The old all-scopes behavior moved to
+  `ScopedSyncache.clearAllPendingMutations()`. `Syncache.clearPendingMutations()`
+  is unchanged (all scopes).
 - **BREAKING**: `Mutation.send` now returns a `MutationVerdict<T>` and
   receives a `MutationSendContext<T>` — see the `syncache` changelog for
   the full migration (the resolver callbacks this package wires pass

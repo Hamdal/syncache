@@ -1202,6 +1202,43 @@ class Syncache<T> {
     return _mutationQueue.recover(resolve);
   }
 
+  /// Discards every pending mutation whose cache key lives in [scope]
+  /// (keys prefixed `'$scope:'`) and deletes their outbox records, so a
+  /// signed-out account's queued writes can never replay into another
+  /// account's session. Returns the number of discarded mutations.
+  ///
+  /// The scope is carried by the cache-key prefix — that is the documented
+  /// contract: `scoped.mutate` prefixes keys with `'$scope:'`, so a scoped
+  /// mutation's outbox record carries its scope. (An unscoped `mutate` with
+  /// a look-alike key is by definition in that namespace.)
+  ///
+  /// In-flight (already sending) mutations are not removed — an HTTP
+  /// request cannot be retracted; they settle on their own and their
+  /// records are deleted then.
+  ///
+  /// ## Account-switch recipe
+  ///
+  /// On sign-out, before any flush or recovery for the next session:
+  ///
+  /// ```dart
+  /// await cache.clearScopeMutations(oldAccount); // queue + outbox records
+  /// await cache.clearScope(oldAccount);          // cached entries
+  /// ```
+  ///
+  /// The returned future resolves after the outbox deletes have landed, so
+  /// a following [recoverPendingMutations] cannot re-enqueue the
+  /// signed-out account's records. The background flusher
+  /// (`syncache_workmanager`) must not run between the teardown and the
+  /// new session's recovery.
+  ///
+  /// If an outbox delete fails, the record remains and is reported via
+  /// `SyncacheObserver.onOutboxError` (outbox failures never block cache
+  /// operations).
+  Future<int> clearScopeMutations(String scope) {
+    _checkNotDisposed();
+    return _mutationQueue.clearScopeMutations(scope);
+  }
+
   /// Returns the number of pending mutations.
   int get pendingMutationCount {
     _checkNotDisposed();

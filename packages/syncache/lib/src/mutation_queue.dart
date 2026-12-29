@@ -439,6 +439,44 @@ class MutationQueue<T> {
     return true;
   }
 
+  /// Discards every pending mutation whose cache key lives in [scope]
+  /// (keys prefixed `'$scope:'`) and deletes their outbox records.
+  ///
+  /// Returns the number of discarded mutations **after the outbox deletes
+  /// have landed** — the await is the point: the account-switch recipe
+  /// calls this before the next session's `recover`, and returning early
+  /// would let recovery's `loadAll` race the deletes and re-enqueue the
+  /// signed-out account's records.
+  ///
+  /// In-flight (`syncing`) mutations are exempt: an HTTP request cannot be
+  /// retracted, so they settle on their own and their records are deleted
+  /// then. If an outbox delete fails, the record remains and is reported
+  /// via `SyncacheObserver.onOutboxError` (outbox failures never block
+  /// cache operations).
+  Future<int> clearScopeMutations(String scope) async {
+    final prefix = '$scope:';
+    final removed = <PendingMutation<T>>[];
+    _pendingMutations.removeWhere((m) {
+      if (m.key.startsWith(prefix) &&
+          m.status != PendingMutationStatus.syncing) {
+        removed.add(m);
+        return true;
+      }
+      return false;
+    });
+    for (final m in removed) {
+      m.discarded = true;
+      m.settle(MutationDiscarded<T>());
+    }
+    if (removed.isNotEmpty) _notifyChanged();
+    if (outbox != null) {
+      for (final m in removed) {
+        await _deleteFromOutbox(m.id);
+      }
+    }
+    return removed.length;
+  }
+
   /// Re-enqueues persisted outbox records as live pending mutations.
   ///
   /// Loads all records ordered by seq and, for each one the [resolve]

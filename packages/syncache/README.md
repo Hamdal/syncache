@@ -510,6 +510,26 @@ await tenantCache.get(key: 'user:123', fetch: fetchUser);
 // Actually stored as 'tenant:abc:user:123'
 ```
 
+#### Per-scope mutation reset (account switching)
+
+Cached entries and pending mutations are reset separately. On sign-out,
+clear **both** before the next session recovers or flushes — a queued write
+from the old account must never replay into the new one:
+
+```dart
+// Sign-out teardown, in this order:
+final discarded = await cache.clearScopeMutations('account:A'); // queue + outbox records
+await cache.clearScope('account:A');                            // cached entries
+
+// Only now sign in / recover for the next account. The returned future
+// resolves after the outbox deletes land, so recovery cannot race them.
+```
+
+`scoped.clearPendingMutations()` is the scoped shorthand (returns the
+number discarded); `scoped.clearAllPendingMutations()` is the all-scopes
+form. In-flight sends are exempt — they cannot be retracted and settle on
+their own.
+
 ### Prefetching
 
 Prefetch multiple items in parallel or with dependency ordering:

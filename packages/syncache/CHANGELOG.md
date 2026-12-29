@@ -53,6 +53,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PUT/DELETE-shaped (upsert/tombstone) endpoints — POST-create flows must
   not pass `entityKey`. The pair is validated: passing only one of
   `entityKey`/`mutationKind` throws `StateError`.
+- **Per-scope mutation reset.** New `Syncache.clearScopeMutations(scope)`
+  discards every pending mutation whose cache key lives in `scope`
+  (keys prefixed `'$scope:'`) and deletes their outbox records — closing
+  the cross-account replay class where a signed-out account's queued
+  writes could land in the next session. The returned future resolves
+  **after** the outbox deletes land, so a following
+  `recoverPendingMutations` cannot race them and resurrect the old
+  account's records. In-flight sends are exempt (they cannot be
+  retracted). `ScopedSyncache.clearPendingMutations()` is now the scoped
+  delegate (returns `Future<int>`); the all-scopes behavior moved to
+  `ScopedSyncache.clearAllPendingMutations()` (**BREAKING**). See the
+  account-switch recipe in the `clearScopeMutations` dartdoc and the
+  README's scoping section.
 - **Composite outbox ordering.** `MutationOutbox.loadAll` is now specified
   as `(seq, queuedAt, id)` ascending (implementations must honor it;
   `MemoryMutationOutbox` does). The tie-break makes the keyed-coalescing
