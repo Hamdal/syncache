@@ -6,8 +6,10 @@
   `mutationKind`, `operationId`), so keyed coalescing and replay-safe
   operation ids survive process death. Records written by 0.6.0 (without
   these keys) keep replaying unchanged; a record whose `mutationKind`
-  value is unknown is treated as corrupted — skipped and reported via
-  `onError` instead of silently dropping its coalescing axis.
+  value is unknown — or whose `entityKey`/`mutationKind` pairing is
+  broken (only one half present) — is treated as corrupted: skipped and
+  reported via `onError` instead of wedging through recovery forever or
+  silently dropping its coalescing axis.
 
 ### Changed
 

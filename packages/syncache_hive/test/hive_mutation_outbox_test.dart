@@ -287,6 +287,58 @@ void main() {
         expect(errors.single, isA<FormatException>());
       });
 
+      test(
+          'half-paired entityKey/mutationKind records are corrupted: '
+          'skipped and reported via onError, not wedged through recovery '
+          'forever', () async {
+        final name = boxName();
+        final box = await Hive.openBox<Map<dynamic, dynamic>>(name);
+        await box.put('good', {
+          'id': 'good',
+          'key': 'k',
+          'seq': 1,
+          'payload': {'op': 'x'},
+          'queuedAtMs': 1700000000000,
+        });
+        // entityKey without mutationKind (e.g. a partially-written map).
+        await box.put('half-a', {
+          'id': 'half-a',
+          'key': 'k',
+          'seq': 2,
+          'payload': {'op': 'x'},
+          'queuedAtMs': 1700000000001,
+          'entityKey': 'note:42',
+        });
+        // mutationKind without entityKey.
+        await box.put('half-b', {
+          'id': 'half-b',
+          'key': 'k',
+          'seq': 3,
+          'payload': {'op': 'x'},
+          'queuedAtMs': 1700000000002,
+          'mutationKind': 'upsert',
+        });
+        await box.close();
+
+        final errors = <Object>[];
+        final outbox = await HiveMutationOutbox.open(
+          boxName: name,
+          onError: errors.add,
+        );
+        addTearDown(outbox.close);
+
+        final all = await outbox.loadAll();
+        expect(
+          all.map((r) => r.id),
+          ['good'],
+          reason: 'a record carrying only one half of the pair is '
+              'malformed (PendingMutationRecord pairing invariant) and '
+              'must surface at the adapter, not wedge through recovery',
+        );
+        expect(errors, hasLength(2));
+        expect(errors.every((e) => e is FormatException), isTrue);
+      });
+
       test('loadAll orders by the composite (seq, queuedAt, id)', () async {
         final outbox = await HiveMutationOutbox.open(boxName: boxName());
         addTearDown(outbox.close);

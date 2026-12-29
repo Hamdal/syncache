@@ -184,10 +184,25 @@ class DriftMutationOutbox implements MutationOutbox {
   }
 
   /// Decodes a row into a [PendingMutationRecord], throwing on malformed
-  /// JSON payloads or an unknown [MutationKind] name so [loadAll] can treat
-  /// the row as corrupted. Null new-field columns (rows written by 0.6.0,
-  /// before the v2 migration added them) decode to null.
+  /// JSON payloads, an unknown [MutationKind] name, or a broken
+  /// `entityKey`/`mutationKind` pairing so [loadAll] can treat the row as
+  /// corrupted. Null new-field columns (rows written by 0.6.0, before the
+  /// v2 migration added them) decode to null.
   PendingMutationRecord _decode(MutationOutboxRecord row) {
+    final mutationKind = row.mutationKind == null
+        ? null
+        : _decodeMutationKind(row.mutationKind!);
+    // The pairing invariant from `PendingMutationRecord` holds on the read
+    // path too: a row carrying only one half is malformed and must route
+    // through the skip + onError corruption channel — letting it decode
+    // would instead wedge the mutation forever, re-failing on every
+    // recovery with no adapter-level signal.
+    if ((row.entityKey != null) != (mutationKind != null)) {
+      throw FormatException(
+        'entityKey and mutationKind must be provided together '
+        '(row carries ${row.entityKey != null ? 'only entityKey' : 'only mutationKind'})',
+      );
+    }
     return PendingMutationRecord(
       id: row.id,
       key: row.key,
@@ -198,9 +213,7 @@ class DriftMutationOutbox implements MutationOutbox {
           ? null
           : jsonDecode(row.optimisticSnapshot!),
       entityKey: row.entityKey,
-      mutationKind: row.mutationKind == null
-          ? null
-          : _decodeMutationKind(row.mutationKind!),
+      mutationKind: mutationKind,
       operationId: row.operationId,
     );
   }

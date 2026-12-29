@@ -192,6 +192,19 @@ class HiveMutationOutbox implements MutationOutbox {
     if (operationId != null && operationId is! String) {
       throw FormatException('Malformed operationId', raw);
     }
+    final mutationKind = _decodeMutationKind(raw['mutationKind'], raw);
+    // The pairing invariant from `PendingMutationRecord` holds on the
+    // read path too: a record carrying only one half is malformed and
+    // must route through the skip + onError corruption channel — letting
+    // it decode would instead wedge the mutation forever, re-failing on
+    // every recovery with no adapter-level signal.
+    if ((entityKey != null) != (mutationKind != null)) {
+      throw FormatException(
+        'entityKey and mutationKind must be provided together '
+        '(record carries ${entityKey != null ? 'only entityKey' : 'only mutationKind'})',
+        raw,
+      );
+    }
     return PendingMutationRecord(
       id: id,
       key: key,
@@ -202,7 +215,7 @@ class HiveMutationOutbox implements MutationOutbox {
           : throw FormatException('Malformed queuedAtMs', raw),
       optimisticSnapshot: raw['optimisticSnapshot'],
       entityKey: entityKey as String?,
-      mutationKind: _decodeMutationKind(raw['mutationKind'], raw),
+      mutationKind: mutationKind,
       operationId: operationId as String?,
     );
   }

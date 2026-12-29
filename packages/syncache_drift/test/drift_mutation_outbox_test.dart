@@ -322,6 +322,96 @@ void main() {
           'op-1',
           reason: 'new records persist their fields across reopen',
         );
+
+        // The migrated columns have the declared shape: TEXT, nullable —
+        // v1 rows must keep decoding with nulls, never null-spoofed.
+        final columns = await reopened.db
+            .customSelect('PRAGMA table_info(mutation_outbox)')
+            .get();
+        final byName = {
+          for (final row in columns)
+            row.data['name'] as String: (
+              type: row.data['type'] as String,
+              notnull: row.data['notnull'] as int,
+            ),
+        };
+        for (final column in const [
+          'entity_key',
+          'mutation_kind',
+          'operation_id',
+        ]) {
+          expect(
+            byName[column]?.type,
+            'TEXT',
+            reason: '$column must be TEXT',
+          );
+          expect(
+            byName[column]?.notnull,
+            0,
+            reason: '$column must be nullable',
+          );
+        }
+        // The pre-existing seq index survived the ALTER TABLE ADD COLUMNs.
+        final indexes = await reopened.db
+            .customSelect('PRAGMA index_list(mutation_outbox)')
+            .get();
+        expect(
+          indexes.map((row) => row.data['name']),
+          contains('mutation_outbox_seq_idx'),
+          reason: 'ALTER TABLE ADD COLUMN preserves the table’s indexes',
+        );
+      });
+
+      test(
+          'interrupted migration resumes: v1 file with entity_key already '
+          'added reopens cleanly instead of bricking the database', () async {
+        // The crash state the idempotent migration must survive: the process died
+        // between the ALTERs — one column landed, user_version still 1.
+        // A blind re-run would fail with `duplicate column name` on every
+        // subsequent launch, permanently wedging cache AND outbox.
+        final path = pathFor('migration_interrupted');
+        final bootstrap = DriftMutationOutbox(
+          db: SyncacheDriftDatabase.openFile(path),
+        );
+        final bootstrapDb = bootstrap.db;
+        await bootstrapDb.customStatement('DROP TABLE mutation_outbox');
+        await bootstrapDb.customStatement(
+          'CREATE TABLE "mutation_outbox" ('
+          '"id" TEXT NOT NULL PRIMARY KEY, '
+          '"key" TEXT NOT NULL, '
+          '"seq" INTEGER NOT NULL, '
+          '"payload" TEXT NOT NULL, '
+          '"queued_at" INTEGER NOT NULL, '
+          '"optimistic_snapshot" TEXT NULL, '
+          '"entity_key" TEXT NULL)',
+        );
+        await bootstrapDb
+            .customStatement('CREATE INDEX mutation_outbox_seq_idx '
+                'ON mutation_outbox (seq)');
+        await bootstrapDb.customStatement(
+          "INSERT INTO mutation_outbox "
+          "(id, key, seq, payload, queued_at, optimistic_snapshot, entity_key) "
+          "VALUES ('legacy', 'k', 1, '{\"op\":\"x\"}', 1700000000000, NULL, "
+          "NULL)",
+        );
+        await bootstrapDb.customStatement('PRAGMA user_version = 1');
+        await bootstrap.close();
+
+        // Reopening must resume the migration — not crash on the
+        // already-present column.
+        final outbox = DriftMutationOutbox(
+          db: SyncacheDriftDatabase.openFile(path),
+        );
+        addTearDown(outbox.close);
+        final all = await outbox.loadAll();
+        expect(all, hasLength(1), reason: 'the legacy row survives');
+        expect(all.single.entityKey, isNull);
+        expect(all.single.mutationKind, isNull);
+        expect(all.single.operationId, isNull);
+
+        // The database is fully usable going forward.
+        await outbox.save(record('post', 2));
+        expect((await outbox.loadAll()).map((r) => r.id), ['legacy', 'post']);
       });
 
       test(
@@ -350,6 +440,41 @@ void main() {
         );
         expect(errors, hasLength(1));
         expect(errors.single, isA<FormatException>());
+      });
+
+      test(
+          'half-paired entityKey/mutationKind rows are corrupted: skipped '
+          'and reported via onError, not wedged through recovery forever',
+          () async {
+        final errors = <Object>[];
+        final db = SyncacheDriftDatabase.inMemory();
+        final outbox = DriftMutationOutbox(db: db, onError: errors.add);
+        addTearDown(outbox.close);
+
+        await outbox.save(record('good', 1));
+        // entityKey without mutationKind (e.g. a partially-written row).
+        await db.customStatement(
+          "INSERT INTO mutation_outbox "
+          "(id, key, seq, payload, queued_at, entity_key) "
+          "VALUES ('half-a', 'k', 2, '{}', 1700000000001, 'note:42')",
+        );
+        // mutationKind without entityKey.
+        await db.customStatement(
+          "INSERT INTO mutation_outbox "
+          "(id, key, seq, payload, queued_at, mutation_kind) "
+          "VALUES ('half-b', 'k', 3, '{}', 1700000000002, 'upsert')",
+        );
+
+        final all = await outbox.loadAll();
+        expect(
+          all.map((r) => r.id),
+          ['good'],
+          reason: 'a record carrying only one half of the pair is '
+              'malformed (PendingMutationRecord pairing invariant) and '
+              'must surface at the adapter, not wedge through recovery',
+        );
+        expect(errors, hasLength(2));
+        expect(errors.every((e) => e is FormatException), isTrue);
       });
 
       test('loadAll orders by the composite (seq, queuedAt, id)', () async {

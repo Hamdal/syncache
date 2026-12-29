@@ -194,25 +194,52 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
   /// columns. `ADD COLUMN` never touches existing rows — a record persisted
   /// by 0.6.0 reads back with all new fields null and keeps replaying
   /// unchanged.
+  ///
+  /// The adds are **idempotent**: drift does not wrap `onUpgrade` in a
+  /// transaction on every platform, so a process killed between the ALTERs
+  /// leaves the file at `user_version = 1` with some columns already
+  /// present. A blind re-run would then die on `duplicate column name` on
+  /// every subsequent launch — bricking the database that backs both the
+  /// cache and the outbox. Each column is therefore added only when
+  /// `PRAGMA table_info` says it is missing; an interrupted migration
+  /// resumes where it stopped.
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onUpgrade: (m, from, to) async {
           if (from < 2) {
-            await m.addColumn(
-              mutationOutboxEntries,
+            final existing = await _existingOutboxColumns();
+            Future<void> addIfAbsent(
+              String name,
+              GeneratedColumn column,
+            ) async {
+              if (!existing.contains(name)) {
+                await m.addColumn(mutationOutboxEntries, column);
+              }
+            }
+
+            await addIfAbsent(
+              'entity_key',
               mutationOutboxEntries.entityKey,
             );
-            await m.addColumn(
-              mutationOutboxEntries,
+            await addIfAbsent(
+              'mutation_kind',
               mutationOutboxEntries.mutationKind,
             );
-            await m.addColumn(
-              mutationOutboxEntries,
+            await addIfAbsent(
+              'operation_id',
               mutationOutboxEntries.operationId,
             );
           }
         },
       );
+
+  /// Column names currently present on the `mutation_outbox` table, read
+  /// via `PRAGMA table_info` so migration state is probed from the file
+  /// itself rather than assumed.
+  Future<Set<String>> _existingOutboxColumns() async {
+    final rows = await customSelect('PRAGMA table_info(mutation_outbox)').get();
+    return rows.map((row) => row.data['name']).whereType<String>().toSet();
+  }
 
   @override
   int get schemaVersion => 2;

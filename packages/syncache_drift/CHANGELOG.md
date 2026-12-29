@@ -8,10 +8,15 @@
   `mutation_kind`, `operation_id` — persisted by `DriftMutationOutbox` so
   keyed coalescing and replay-safe operation ids survive process death.
   `SyncacheDriftDatabase` migrates schema v1 (0.6.0) to v2 in place with
-  `ADD COLUMN`: existing rows keep replaying with all new fields null. A
-  row whose `mutation_kind` value is unknown is treated as corrupted —
-  skipped and reported via `onError` instead of silently dropping its
-  coalescing axis.
+  **idempotent** `ADD COLUMN`s (each column is added only when
+  `PRAGMA table_info` says it is missing): existing rows keep replaying
+  with all new fields null, and a migration interrupted by process death
+  resumes where it stopped instead of failing on `duplicate column name`
+  at every subsequent launch. A row whose `mutation_kind` value is
+  unknown — or whose `entity_key`/`mutation_kind` pairing is broken (only
+  one half present) — is treated as corrupted: skipped and reported via
+  `onError` instead of wedging through recovery forever or silently
+  dropping its coalescing axis.
 
 ### Changed
 
