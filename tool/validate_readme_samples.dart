@@ -222,7 +222,7 @@ final analytics = Analytics();
 
 class Api {
   Future<User> getUser(int id) async => User(id: id, name: 'User \$id');
-  Future<User> updateUser(User user) async => user;
+  Future<User> updateUser(User user, {String? idempotencyKey}) async => user;
   Future<List<Post>> getPosts() async => const [Post(id: 1, title: 't')];
 }
 

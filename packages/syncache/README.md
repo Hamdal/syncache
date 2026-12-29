@@ -131,6 +131,11 @@ await cache.mutate(
 
 Failed mutations are automatically queued and retried when the network becomes available.
 
+Your `send` reports a **verdict** instead of just returning or throwing —
+see [Mutation verdicts](#mutation-verdicts). Edits to the same entity can
+**coalesce** so only the newest one is ever sent — see
+[Keyed coalescing](#keyed-coalescing).
+
 > The retry runs whenever your `Network` reports connectivity — with a
 > `ReactiveNetwork` (such as `syncache_flutter`'s `FlutterNetwork`) queued
 > mutations are flushed automatically the moment connectivity returns, with
@@ -223,9 +228,45 @@ payload. Backends that implement the interface over another engine (e.g.
 `syncache_hive`, `syncache_drift`) can be mixed freely: the outbox backend
 is independent of the cache `Store` backend.
 
-> **Make endpoints idempotent.** Retries and replay can double-apply
-> non-idempotent operations. Put a client-generated operation id in the
-> payload and deduplicate server-side.
+### Replay safety
+
+Replay after a crash is a *guaranteed* path in this design, and every
+mutation already carries the machinery to make it safe by default: each
+outbox record gets an auto-generated, persisted **`operationId`**
+(UUID-shaped, no configuration) that stays identical across retries **and**
+crash-replays. Syncache hands it to your `send` — forward it so the server
+deduplicates replays:
+
+```dart
+await cache.mutate(
+  key: 'user:123',
+  mutation: Mutation<User>(
+    apply: (user) => user.copyWith(name: 'New Name'),
+    send: (ctx) async {
+      final response = await api.updateUser(
+        ctx.value,
+        idempotencyKey: ctx.operationId, // stable across retries AND restarts
+      );
+      return MutationVerdict.applied(response);
+    },
+  ),
+);
+```
+
+Which endpoints need it:
+
+| Verb | Naturally idempotent? | Action |
+|------|-----------------------|--------|
+| `PUT` | Yes — the same write applied twice converges | Nothing needed |
+| `DELETE` | Yes — deleting twice is still one delete | Nothing needed |
+| `POST` | **No** — a replayed POST creates a duplicate | Send `ctx.operationId` (as an `Idempotency-Key` header or payload field) and dedupe server-side |
+
+`ctx.operationId` is `null` only for records persisted by versions before
+0.7.0 — forward the key only when it is present, and never synthesize a
+fallback from other identifiers (queue ids are not unique across devices).
+Embedding your own id in the `payload` keeps working;
+`mutate(operationId: ...)` overrides the generated one when your backend
+needs a specific value.
 
 ### What happens when connectivity returns
 
@@ -365,6 +406,132 @@ the optimistic value stays cached until the entry is refreshed.
 > Per-call resolvers are not persisted with the outbox payload: after a
 > process restart, replayed mutations resolve conflicts through the
 > cache-wide default.
+
+### Mutation verdicts
+
+A conflict is one of three things a server can tell you. The other two are
+**transient failures** (retry makes sense) and **deterministic rejections**
+(retry will never help — a 400/422-class "this write is invalid"). A
+validation failure is not a network problem, so settling it as "retries
+exhausted" is the wrong story for your UI.
+
+`send` reports the server's decision as a **verdict** instead of throwing:
+
+- `MutationVerdict.applied(value)` — the write landed; `value` replaces the
+  optimistic value (what a bare `return` did before).
+- `MutationVerdict.retry(after?)` — transient per the server; re-attempted
+  after the (optional) server-advised delay **without consuming the retry
+  budget** — a 503's `Retry-After` becomes one line instead of a custom
+  exception classification:
+
+  ```dart
+  // A 503 with `Retry-After: 30` — surface the server's pacing directly.
+  final serverAdvisedDelay = const Duration(seconds: 30);
+
+  await cache.mutate(
+    key: 'user:123',
+    mutation: Mutation<User>(
+      apply: (user) => user.copyWith(name: 'New Name'),
+      send: (ctx) async {
+        try {
+          return MutationVerdict.applied(await api.updateUser(ctx.value));
+        } catch (_) {
+          return MutationVerdict.retry(serverAdvisedDelay);
+        }
+      },
+    ),
+  );
+  ```
+
+- `MutationVerdict.rejected(reason)` — deterministic rejection. Settles
+  **once**: the record is removed, the handle completes with
+  `MutationRejected`, `onMutationRejected` fires, and the optimistic value
+  stays visible so your UI can present honest copy. Never retried:
+
+  ```dart
+  await cache.mutate(
+    key: 'user:123',
+    mutation: Mutation<User>(
+      apply: (user) => user.copyWith(name: ''),
+      send: (ctx) async {
+        final confirmed = await api.updateUser(ctx.value);
+        if (ctx.value.name.isEmpty) {
+          // A 422-class "this write is invalid": retrying will never help.
+          return MutationVerdict.rejected('name must not be empty');
+        }
+        return MutationVerdict.applied(confirmed);
+      },
+    ),
+  );
+  ```
+
+Throwing still works exactly as before — `retryIf`/`maxAttempts` classify
+thrown errors, and `SyncacheConflictException` keeps its dedicated conflict
+lane (a thrown conflict wins over any returned verdict). Adopt verdicts per
+mutation, incrementally; a `retryIf` that filters out validation errors
+translates directly into a `Rejected` verdict.
+
+### Keyed coalescing
+
+Two offline edits of the same entity are the common case — editing a note,
+a profile, a cart item twice while offline. Replayed strictly in order over
+a version-preconditioned backend (an etag or `updated_at` check), the first
+edit bumps the server's version, so the second edit's precondition fails,
+the conflict settles `serverWins` — and **the user's newest edit is
+silently discarded**.
+
+`mutate(entityKey:, mutationKind:)` fixes this: when a mutation for an
+entity is enqueued while a pending one for the same entity exists, the
+newer intent **replaces** the older one in the queue, so exactly one send
+carries the newest content:
+
+```dart
+// Offline edit 1 … then offline edit 2 for the same note:
+await cache.mutate(
+  key: 'note:42',
+  entityKey: 'note:42',
+  mutationKind: MutationKind.upsert,
+  mutation: Mutation<User>(
+    apply: (user) => user.copyWith(name: 'Edit 1'),
+    send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
+  ),
+);
+await cache.mutate(
+  key: 'note:42',
+  entityKey: 'note:42',
+  mutationKind: MutationKind.upsert,
+  mutation: Mutation<User>(
+    apply: (user) => user.copyWith(name: 'Edit 2'),
+    send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
+  ),
+);
+// Back online: ONE preconditioned send, carrying 'Edit 2'. No 409, no loss.
+```
+
+Precedence rules (pending ↓ / incoming →):
+
+| Pending ↓ / Incoming → | `upsert` | `delete` |
+|---|---|---|
+| `upsert` | replace — newest content wins | replace — tombstone wins |
+| `delete` | **append** — a delete is never silently resurrected | replace — one tombstone |
+
+The replaced mutation's handle settles with `MutationSuperseded` and
+`onMutationSuperseded` fires. The survivor inherits the replaced mutation's
+queue position, so ordering relative to *other* entities is preserved, and
+the outbox is updated crash-safely (the survivor's record is saved before
+the superseded one is deleted — a crash in between replays both and
+converges). In-flight sends are exempt (an HTTP request cannot be
+retracted); a stuck-in-backoff mutation is replaced, cancelling its doomed
+retry.
+
+**Which backends need this:** any endpoint family with optimistic-
+concurrency preconditions — etag/`If-Match`, `updated_at` checks, version
+columns — where two queued writes to one row conflict. Coalescing models
+**upsert/tombstone** semantics (`PUT`/`DELETE`), which is why the kinds are
+exactly those two: a create-then-edit pair must still reach the server as a
+create, and only an upsert can absorb an edit. **POST-create flows must not
+pass `entityKey`** — queue them FIFO and lean on the operation id for
+replay safety instead.
 
 ### Pagination (infinite lists)
 

@@ -222,7 +222,29 @@ SyncacheBackgroundFlusher(registrations: [
 
 ### Idempotency (read this)
 
-If the foreground app is alive while a background task fires, both isolates can briefly hold the same mutations: the background one recovers them from the outbox and sends, while the foreground queue still holds them in memory and sends again later. This is inherent to outbox replay across processes — make server endpoints idempotent and put a client-generated operation id in the payload for deduplication (the same rule `recoverPendingMutations` already documents). In practice the overlap window is small: the background task deletes each record when its send settles, and the foreground instance's own sends make the second delete a no-op.
+If the foreground app is alive while a background task fires, both isolates can briefly hold the same mutations: the background one recovers them from the outbox and sends, while the foreground queue still holds them in memory and sends again later. This is inherent to outbox replay across processes — make server endpoints idempotent and forward the record's auto-generated `operationId` (surfaced to your `send` as `ctx.operationId`) for deduplication — the same rule `recoverPendingMutations` already documents. In practice the overlap window is small: the background task deletes each record when its send settles, and the foreground instance's own sends make the second delete a no-op.
+
+### Account switching
+
+A background flush must never run for a signed-out account's records after
+the session has changed. On sign-out, tear down **before** the next
+session's recovery, and keep the flusher from running in between:
+
+```dart
+// Sign-out teardown, in this order:
+await cache.clearScopeMutations('account:A'); // pending queue + outbox records
+await cache.clearScope('account:A');          // cached entries
+// … disable/reschedule background tasks here if your dispatcher can …
+// Only then construct the new session and call recoverPendingMutations.
+```
+
+`clearScopeMutations` resolves only after its outbox deletes have landed,
+so a recovery that starts afterwards cannot resurrect the old account's
+records — but a *background task firing in between* would recover them
+before the deletes happen (or with them half-done on a failed delete).
+Gate your `callbackDispatcher` on the current account (e.g. ignore the run
+when the stored account id no longer matches the one the records belong
+to), exactly as you would gate any other work on session state.
 
 ### Time budgets
 
