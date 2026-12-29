@@ -518,9 +518,18 @@ Precedence rules (pending ↓ / incoming →):
 The replaced mutation's handle settles with `MutationSuperseded` and
 `onMutationSuperseded` fires. The survivor inherits the replaced mutation's
 queue position, so ordering relative to *other* entities is preserved, and
-the outbox is updated crash-safely (the survivor's record is saved before
-the superseded one is deleted — a crash in between replays both and
-converges). In-flight sends are exempt (an HTTP request cannot be
+the outbox is updated crash-safely: the survivor's record is saved before
+the superseded one is deleted — and the deletion only happens once the
+survivor's save has actually landed, so a save failure never destroys the
+older record too. A crash in between saves replays both records
+oldest-first. Against an unconditioned backend the pair converges on the
+survivor. Against a preconditioned backend (the class above), the accepted
+stale replay bumps the row version and the survivor fails **loudly**
+(409s until its budget exhausts → `MutationFailure` +
+`onMutationRetryExhausted`) — never silently. Server-side idempotency
+keys (`operationId`) plus your precondition checks remain the source of
+truth for that class; coalescing only collapses the *queue*.
+In-flight sends are exempt from replacement (an HTTP request cannot be
 retracted); a stuck-in-backoff mutation is replaced, cancelling its doomed
 retry.
 
@@ -694,8 +703,13 @@ await cache.clearScope('account:A');                            // cached entrie
 
 `scoped.clearPendingMutations()` is the scoped shorthand (returns the
 number discarded); `scoped.clearAllPendingMutations()` is the all-scopes
-form. In-flight sends are exempt — they cannot be retracted and settle on
-their own.
+form. An in-flight send cannot be retracted, but it is **not** exempt
+from the guarantee: its durable record is deleted during the clear, and
+the request is marked discard-on-settle — a success settles normally,
+while a failure, a `Retry` verdict, or a conflict is dropped (handle
+settles `MutationDiscarded`) instead of retrying. The signed-out
+account's writes can never replay into the next session, even if the
+process dies mid-request.
 
 ### Prefetching
 

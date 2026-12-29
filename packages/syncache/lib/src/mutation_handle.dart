@@ -190,7 +190,8 @@ class MutationHandle<T> {
 
   /// Resolves when the mutation reaches a terminal outcome:
   /// [MutationSuccess], [MutationResolved], [MutationRejected],
-  /// [MutationFailure], or [MutationDiscarded].
+  /// [MutationFailure], [MutationDiscarded], or [MutationSuperseded]
+  /// (keyed coalescing — switch exhaustively; the set is sealed).
   ///
   /// The future never errors — failures are delivered as
   /// [MutationFailure] outcomes. It also never times out: a mutation that

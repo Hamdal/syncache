@@ -318,6 +318,118 @@ void main() {
       expect(await handle.outcome, isA<MutationSuccess<String>>());
       expect(await outbox.loadAll(), isEmpty);
     });
+
+    test(
+        'clearPendingMutations cancels a retrying mutation: it is removed '
+        'outright and never sends again', () async {
+      final network = ToggleNetwork();
+      final outbox = MemoryMutationOutbox();
+      final cache = Syncache<String>(
+        store: store,
+        network: network,
+        outbox: outbox,
+        mutationRetry: MutationRetryConfig(maxAttempts: 0),
+      );
+      await cache.set(key: 'k', value: 'v');
+
+      var sends = 0;
+      // Short pacing delay: mutate() resolves only once the processing
+      // pass drains, so the pass must be able to end on its own after the
+      // clear (the removed mutation is simply not re-sent).
+      final handleFuture = cache.mutate(
+        key: 'k',
+        mutation: Mutation<String>(
+          apply: (_) => 'optimistic',
+          send: (_) async {
+            sends++;
+            return MutationVerdict.retry(const Duration(milliseconds: 100));
+          },
+        ),
+      );
+      // Wait until the mutation is parked in the backoff sleep — it is
+      // enqueued and syncing→retrying by the time the status flips.
+      while (cache.pendingMutationsSnapshot.isEmpty ||
+          cache.pendingMutationsSnapshot.first.status !=
+              PendingMutationStatus.retrying) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+
+      // "Cancel all syncs": a sleeping retry is NOT in flight — it must
+      // be removed, not kept like the in-flight send is.
+      cache.clearPendingMutations();
+
+      expect(cache.pendingMutationCount, 0,
+          reason: 'a retrying mutation is not exempt from clear()');
+      expect(await outbox.loadAll(), isEmpty,
+          reason: 'its durable record is deleted with it');
+
+      // The handle settles discarded immediately; the pass itself exits
+      // when the (cancelled) sleep elapses without re-sending.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(sends, 1, reason: 'the sleeping retry never fires after clear');
+      final handle = await handleFuture;
+      expect(await handle.outcome, isA<MutationDiscarded<String>>());
+    });
+
+    test(
+        'clearPendingMutations keeps only a genuinely syncing mutation, '
+        'and that one does not retry after a failed attempt', () async {
+      final network = ToggleNetwork();
+      final cache = Syncache<String>(
+        store: store,
+        network: network,
+        mutationRetry: MutationRetryConfig(maxAttempts: 3),
+      );
+      await cache.set(key: 'k', value: 'v');
+      await cache.set(key: 'k2', value: 'v');
+
+      final gate = Completer<void>();
+      var firstSends = 0;
+      final h1Future = cache.mutate(
+        key: 'k',
+        mutation: Mutation<String>(
+          apply: (_) => 'optimistic',
+          send: (_) async {
+            firstSends++;
+            await gate.future;
+            throw Exception('in-flight failure');
+          },
+        ),
+      );
+      while (cache.pendingMutationsSnapshot.isEmpty ||
+          cache.pendingMutationsSnapshot.first.status !=
+              PendingMutationStatus.syncing) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      // Await the enqueue (no outbox: mutate resolves once the pass has
+      // STARTED, and the pass is parked in h1's gated send) so the
+      // mutation is really in the queue before the clear.
+      final h2 = await cache.mutate(
+        key: 'k2',
+        mutation: Mutation<String>(
+          apply: (_) => 'optimistic-2',
+          send: (_) async => MutationVerdict.applied('ok'),
+        ),
+      );
+
+      // h2 is queued behind the in-flight h1; clear both but keep h1's
+      // request (it cannot be retracted).
+      cache.clearPendingMutations();
+      expect(cache.pendingMutationCount, 1,
+          reason: 'the in-flight send stays until its attempt settles');
+
+      final outcome2 = await h2.outcome;
+      expect(outcome2, isA<MutationDiscarded<String>>());
+
+      network.isOnline = false; // any retry would never fire anyway
+      gate.complete();
+      final h1 = await h1Future;
+      final outcome1 = await h1.outcome;
+      expect(outcome1, isA<MutationDiscarded<String>>(),
+          reason: 'the in-flight failure is NOT retried after the clear');
+      expect(firstSends, 1);
+      expect(cache.pendingMutationCount, 0);
+    });
   });
 
   group('Legacy throw path (unchanged semantics)', () {

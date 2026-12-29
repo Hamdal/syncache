@@ -98,15 +98,23 @@ void main() {
         reason: 'zero of account A’s records replay');
   });
 
-  test('in-flight mutations are exempt: the request cannot be retracted',
-      () async {
-    network.isOnline = false;
+  test(
+      'in-flight mutations are neutralized: the request cannot be '
+      'retracted, but it is marked discard-on-settle and its record dies '
+      'now', () async {
+    final outbox = MemoryMutationOutbox();
     await cache.set(key: 'account:A:notes', value: 'v');
     final gate = Completer<void>();
     final online = ToggleNetwork()..isOnline = true;
-    final live = Syncache<String>(store: store, network: online);
+    final live = Syncache<String>(
+      store: store,
+      network: online,
+      outbox: outbox,
+      decodeOptimisticSnapshot: (snapshot) => snapshot as String,
+    );
     final h = live.mutate(
       key: 'account:A:notes',
+      optimisticSnapshot: 'optimistic',
       mutation: Mutation<String>(
         apply: (_) => 'optimistic',
         send: (ctx) async {
@@ -120,17 +128,125 @@ void main() {
             PendingMutationStatus.syncing) {
       await Future<void>.delayed(const Duration(milliseconds: 1));
     }
+    expect((await outbox.loadAll()).map((r) => r.key), ['account:A:notes']);
 
-    expect(await live.clearScopeMutations('account:A'), 0,
-        reason: 'the in-flight mutation is exempt');
-    expect(live.pendingMutationCount, 1);
+    // The clear counts the in-flight mutation and deletes its durable
+    // record immediately — a crash mid-request can no longer replay it.
+    expect(await live.clearScopeMutations('account:A'), 1);
+    expect(await outbox.loadAll(), isEmpty,
+        reason: 'the in-flight record is deleted during the clear');
+    expect(live.pendingMutationCount, 1,
+        reason: 'still in the queue until its attempt settles');
 
+    // The request lands: it settles success as usual (the write happened).
     gate.complete();
-    final handle = await h;
-    final outcome = await handle.outcome;
+    final outcome = await (await h).outcome;
     expect(outcome, isA<MutationSuccess<String>>());
-    expect(live.pendingMutationCount, 0,
-        reason: 'it settles on its own and its record is deleted then');
+    expect(live.pendingMutationCount, 0);
+    expect(await outbox.loadAll(), isEmpty);
+  });
+
+  test(
+      'an in-flight mutation failing AFTER the scope clear is dropped: '
+      'no retry, handle discarded, record gone — the signed-out write '
+      'cannot replay into the next session', () async {
+    final outbox = MemoryMutationOutbox();
+    await cache.set(key: 'account:A:notes', value: 'v');
+    final gate = Completer<void>();
+    final network = ToggleNetwork()..isOnline = true;
+    var sends = 0;
+    final live = Syncache<String>(
+      store: store,
+      network: network,
+      outbox: outbox,
+      decodeOptimisticSnapshot: (snapshot) => snapshot as String,
+    );
+    final hFuture = live.mutate(
+      key: 'account:A:notes',
+      optimisticSnapshot: 'optimistic',
+      mutation: Mutation<String>(
+        apply: (_) => 'optimistic',
+        send: (ctx) async {
+          sends++;
+          await gate.future;
+          throw Exception('transient failure');
+        },
+      ),
+    );
+    while (live.pendingMutationsSnapshot.isEmpty ||
+        live.pendingMutationsSnapshot.first.status !=
+            PendingMutationStatus.syncing) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+
+    // Sign-out mid-request; the network dies right after.
+    expect(await live.clearScopeMutations('account:A'), 1);
+    network.isOnline = false;
+    gate.complete();
+
+    final outcome = await (await hFuture).outcome;
+    expect(outcome, isA<MutationDiscarded<String>>(),
+        reason: 'the failure is not retried — the caller already decided');
+    expect(sends, 1, reason: 'the retry loop never re-sends it');
+    expect(await outbox.loadAll(), isEmpty, reason: 'nothing durable remains');
+
+    // The next session recovers nothing: the leak is closed.
+    final nextSession = Syncache<String>(
+      store: store,
+      network: ToggleNetwork()..isOnline = true,
+      outbox: outbox,
+      decodeOptimisticSnapshot: (snapshot) => snapshot as String,
+    );
+    expect(
+        await nextSession.recoverPendingMutations((record) async {
+          return Mutation<String>(
+            apply: (_) => record.optimisticSnapshot as String? ?? 'x',
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
+          );
+        }),
+        0);
+  });
+
+  test(
+      'an in-flight mutation returning a Retry verdict after the scope '
+      'clear is dropped, not paced', () async {
+    final outbox = MemoryMutationOutbox();
+    await cache.set(key: 'account:A:notes', value: 'v');
+    final gate = Completer<void>();
+    final network = ToggleNetwork()..isOnline = true;
+    var sends = 0;
+    final live = Syncache<String>(
+      store: store,
+      network: network,
+      outbox: outbox,
+      decodeOptimisticSnapshot: (snapshot) => snapshot as String,
+    );
+    final hFuture = live.mutate(
+      key: 'account:A:notes',
+      optimisticSnapshot: 'optimistic',
+      mutation: Mutation<String>(
+        apply: (_) => 'optimistic',
+        send: (ctx) async {
+          sends++;
+          await gate.future;
+          return MutationVerdict.retry(const Duration(milliseconds: 5));
+        },
+      ),
+    );
+    while (live.pendingMutationsSnapshot.isEmpty ||
+        live.pendingMutationsSnapshot.first.status !=
+            PendingMutationStatus.syncing) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+
+    expect(await live.clearScopeMutations('account:A'), 1);
+    gate.complete();
+
+    final outcome = await (await hFuture).outcome;
+    expect(outcome, isA<MutationDiscarded<String>>());
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(sends, 1, reason: 'the Retry verdict is never paced');
+    expect(await outbox.loadAll(), isEmpty);
   });
 
   test(

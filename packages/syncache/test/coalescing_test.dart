@@ -37,6 +37,7 @@ class ToggleNetwork implements Network {
 class CoalescingObserver extends SyncacheObserver {
   final List<String> events = [];
   final List<(PendingMutationRecord, Object)> replayFailures = [];
+  final List<Object> outboxErrors = [];
 
   @override
   void onMutationSuperseded(String key, String supersededById) =>
@@ -45,6 +46,37 @@ class CoalescingObserver extends SyncacheObserver {
   @override
   void onOutboxReplayFailed(PendingMutationRecord record, Object error) =>
       replayFailures.add((record, error));
+
+  @override
+  void onOutboxError(Object error) => outboxErrors.add(error);
+
+  @override
+  void onMutationRetryExhausted(String key, int totalAttempts, Object e) =>
+      events.add('exhausted:$key:$totalAttempts');
+}
+
+/// An outbox whose Nth save (1-based) fails — for probing the crash-safe supersede
+/// ordering guarantee when the survivor's save does not land.
+class FlakyOutbox implements MutationOutbox {
+  final MemoryMutationOutbox _inner = MemoryMutationOutbox();
+  final int failAt;
+  int _saves = 0;
+  FlakyOutbox(this.failAt);
+
+  @override
+  Future<void> save(PendingMutationRecord record) async {
+    if (++_saves == failAt) throw Exception('disk full');
+    return _inner.save(record);
+  }
+
+  @override
+  Future<List<PendingMutationRecord>> loadAll() => _inner.loadAll();
+
+  @override
+  Future<void> delete(String id) => _inner.delete(id);
+
+  @override
+  Future<void> clear() => _inner.clear();
 }
 
 void main() {
@@ -328,8 +360,9 @@ void main() {
   });
 
   test(
-      'crash window converges: two same-entity records replay stale-first '
-      'and the fresh one wins', () async {
+      'crash window converges against an UNCONDITIONED backend: two '
+      'same-entity records replay stale-first and the fresh one wins',
+      () async {
     await cache.set(key: 'notes', value: 'row-v1');
     final now = DateTime.now();
     // Post-crash disk state produced by the crash-safe supersede ordering: the survivor was
@@ -381,6 +414,155 @@ void main() {
         reason: 'composite (seq, queuedAt, id) order: stale first, so the '
             'pair converges on the survivor');
     expect(backend.contentOf('note:42'), 'fresh');
+  });
+
+  test(
+      'crash window against a preconditioned backend: the stale replay '
+      'bumps the version and the survivor fails LOUDLY — never silently '
+      'loses the newest edit', () async {
+    await cache.set(key: 'notes', value: 'row-v1');
+    // The row exists at version 1 — every queued write embeds that base.
+    backend.seed('note:42', 'row-v1', 1);
+    final now = DateTime.now();
+    // Same post-crash disk state as the unconditioned test above.
+    await outbox.save(PendingMutationRecord(
+      id: 'mut_1',
+      key: 'notes',
+      seq: 1,
+      payload: const {},
+      queuedAt: now.subtract(const Duration(seconds: 2)),
+      entityKey: 'note:42',
+      mutationKind: MutationKind.upsert,
+      optimisticSnapshot: 'stale',
+      operationId: 'op-stale',
+    ));
+    await outbox.save(PendingMutationRecord(
+      id: 'mut_2',
+      key: 'notes',
+      seq: 1,
+      payload: const {},
+      queuedAt: now,
+      entityKey: 'note:42',
+      mutationKind: MutationKind.upsert,
+      optimisticSnapshot: 'fresh',
+      operationId: 'op-fresh',
+    ));
+
+    final recoveryCache = Syncache<String>(
+      store: store,
+      outbox: outbox,
+      observers: [observer],
+      decodeOptimisticSnapshot: (snapshot) => snapshot as String,
+      mutationRetry: MutationRetryConfig(
+        maxAttempts: 2,
+        delay: (_) => const Duration(milliseconds: 5),
+      ),
+    );
+    final restored = await recoveryCache.recoverPendingMutations((record) {
+      return Future.value(Mutation<String>(
+        apply: (_) => record.optimisticSnapshot as String,
+        send: (ctx) async {
+          await backend.put('note:42', ctx.value, 1);
+          return MutationVerdict.applied(ctx.value);
+        },
+      ));
+    });
+    await pumpEventQueue();
+
+    expect(restored, 2);
+    // Replay order is unchanged — stale first.
+    expect(backend.sendLog.first, 'note:42#stale@1');
+    expect(backend.contentOf('note:42'), 'stale',
+        reason: 'the stale replay was accepted against the precondition '
+            'and bumped the row version');
+    expect(
+      backend.sendLog.toSet().contains('note:42#fresh@1'),
+      isTrue,
+      reason: 'every survivor attempt carries its own (now stale) base '
+          'version and is rejected with 409',
+    );
+
+    // Wait out the survivor's retry budget (maxAttempts: 2, 5ms delays).
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (!observer.events.any((e) => e.startsWith('exhausted:notes')) &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(observer.events.firstWhere((e) => e.startsWith('exhausted:notes')),
+        'exhausted:notes:3',
+        reason: 'initial attempt + 2 retries — the honest contract for '
+            'this backend class: the survivor fails LOUDLY '
+            '(onMutationRetryExhausted / MutationFailure) instead of the '
+            'queue silently claiming success while the server holds '
+            'stale data');
+    expect(backend.sendLog, hasLength(4),
+        reason: '1 stale + 3 survivor attempts, then the budget stops');
+    expect(await outbox.loadAll(), isEmpty,
+        reason: 'a terminally failed mutation leaves no durable record — '
+            'the failure surfaces through the outcome, not a silent loss');
+  });
+
+  test(
+      'crash-safe-ordering durability: a supersede whose survivor save FAILS keeps the '
+      'victim record — a crash then replays the older intent instead of '
+      'losing both', () async {
+    final flaky = FlakyOutbox(2); // second save (the survivor's) throws
+    final probe = CoalescingObserver();
+    await cache.set(key: 'notes', value: 'v');
+    final victimCache = Syncache<String>(
+      store: store,
+      network: network,
+      outbox: flaky,
+      observers: [probe],
+    );
+    network.isOnline = false;
+    // First save lands (no victim): the edit is durable.
+    await victimCache.mutate(
+      key: 'notes',
+      entityKey: 'note:42',
+      mutationKind: MutationKind.upsert,
+      optimisticSnapshot: 'edit1',
+      mutation: Mutation<String>(
+        apply: (_) => 'edit1',
+        send: (ctx) async => MutationVerdict.applied(ctx.value),
+      ),
+    );
+    expect(await flaky.loadAll(), hasLength(1));
+
+    // The superseding edit's save fails — reported via onOutboxError.
+    await victimCache.mutate(
+      key: 'notes',
+      entityKey: 'note:42',
+      mutationKind: MutationKind.upsert,
+      optimisticSnapshot: 'edit2',
+      mutation: Mutation<String>(
+        apply: (_) => 'edit2',
+        send: (ctx) async => MutationVerdict.applied(ctx.value),
+      ),
+    );
+    expect(probe.outboxErrors, hasLength(1));
+
+    // THE headline: the victim's record survived — deleting it before the
+    // survivor's save landed would lose both intents on a crash.
+    final durable = await flaky.loadAll();
+    expect(durable.map((r) => r.optimisticSnapshot), ['edit1'],
+        reason: 'the pre-branch behavior: the older intent still replays');
+
+    // And it actually does replay after the crash.
+    final recovered = Syncache<String>(
+      store: store,
+      network: network,
+      outbox: flaky,
+      decodeOptimisticSnapshot: (snapshot) => snapshot as String,
+    );
+    network.isOnline = true;
+    final restored = await recovered.recoverPendingMutations((record) {
+      return Future.value(Mutation<String>(
+        apply: (_) => record.optimisticSnapshot as String,
+        send: (ctx) async => MutationVerdict.applied(ctx.value),
+      ));
+    });
+    expect(restored, 1);
   });
 
   test(

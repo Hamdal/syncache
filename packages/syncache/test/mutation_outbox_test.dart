@@ -459,6 +459,53 @@ void main() {
     });
 
     test(
+        'a legacy (pre-0.7.0) record\'s absent operationId stays null '
+        'through recovery — never a freshly minted id', () async {
+      final store = MemoryStore<String>();
+      final outbox = MapOutbox();
+      // A record persisted by 0.6.0: no operationId field at all.
+      outbox.records['legacy'] = PendingMutationRecord(
+        id: 'legacy',
+        key: 'a',
+        seq: 1,
+        payload: const {'op': 'x'},
+        queuedAt: DateTime.now(),
+      );
+      await store.write(
+        'a',
+        Stored(
+          value: 'cached',
+          meta: Metadata(version: 1, storedAt: DateTime.now()),
+        ),
+      );
+
+      final seenIds = <String?>[];
+      final online = Syncache<String>(
+        store: store,
+        network: FakeNetwork(online: true),
+        outbox: outbox,
+      );
+      addTearDown(online.dispose);
+      await online.recoverPendingMutations((record) async => Mutation<String>(
+            apply: (_) => 'optimistic',
+            send: (ctx) async {
+              seenIds.add(ctx.operationId);
+              return MutationVerdict.applied('ok');
+            },
+          ));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(seenIds, [null],
+          reason: 'MutationSendContext.operationId is documented null for '
+              'pre-0.7.0 records; apps forward the dedupe key only when it '
+              'is non-null — minting one here would send a different UUID '
+              'on every crash-replay and silently break server-side '
+              'dedupe');
+      expect(online.pendingMutationCount, 0,
+          reason: 'the replay succeeded (a null id is not a decode error)');
+    });
+
+    test(
         'restart with snapshots replays the exact pre-death values '
         '(no double-apply)', () async {
       final store = MemoryStore<int>();

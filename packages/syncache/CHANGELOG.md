@@ -60,8 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes could land in the next session. The returned future resolves
   **after** the outbox deletes land, so a following
   `recoverPendingMutations` cannot race them and resurrect the old
-  account's records. In-flight sends are exempt (they cannot be
-  retracted). `ScopedSyncache.clearPendingMutations()` is now the scoped
+  account's records. In-flight sends cannot be retracted, but they are
+  not exempt from the guarantee: each is marked discard-on-settle (a
+  success settles normally; a failure, `Retry` verdict, or conflict is
+  dropped, never retried) and its durable record is deleted during the
+  clear, so a crash mid-request cannot replay the signed-out account's
+  write either. `ScopedSyncache.clearPendingMutations()` is now the scoped
   delegate (returns `Future<int>`); the all-scopes behavior moved to
   `ScopedSyncache.clearAllPendingMutations()` (**BREAKING**). See the
   account-switch recipe in the `clearScopeMutations` dartdoc and the
@@ -71,7 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MemoryMutationOutbox` does). The tie-break makes the keyed-coalescing
   crash window deterministic: the survivor's record is saved before the
   superseded one is deleted, so a crash in between leaves two records with
-  the same `seq`, and replaying older-first converges on the survivor.
+  the same `seq`, and replaying older-first converges on the survivor for
+  unconditioned backends. (Preconditioned backends see the stale replay
+  bump the version and the survivor fail loudly — see the README.)
 - **Mutation verdicts.** `send` returns a sealed `MutationVerdict<T>`:
   `Applied(value)` settles with `MutationSuccess`, `Rejected(reason)`
   settles terminally with the new `MutationRejected<T>` outcome + new
@@ -86,8 +92,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dependency) — stable across retries **and** crash-replay — surfaced to
   `send` via `MutationSendContext.operationId`. Records persisted before
   this release decode with a null `operationId` (by design; do not
-  synthesize a fallback). `mutate(operationId: ...)` accepts an
-  app-supplied key. See the README "Replay safety" checklist.
+  synthesize a fallback), and that null is preserved through recovery —
+  `MutationSendContext.operationId` stays null for them, so apps
+  forwarding the key only when non-null never send a synthetic id.
+  `mutate(operationId: ...)` accepts an app-supplied key. See the README
+  "Replay safety" checklist.
+
+### Fixed
+
+- **Superseded mutation's outbox record could outlive its deletion when
+  the survivor's save failed.** The crash-safe ordering deleted the
+  superseded record unconditionally after `_saveToOutbox` completed, but
+  that method reports save failures via `onOutboxError` instead of
+  throwing — so a failed survivor save still deleted the victim's
+  durable record, and a crash then lost **both** writes. The victim's
+  delete is now gated on the survivor's record actually landing (or the
+  survivor itself being discarded): on a failed save the older intent
+  survives and replays, as before the introduction of coalescing.
+- **`clearPendingMutations` could not stop a retrying mutation.** The
+  keep-the-in-flight-send rule keyed on queue position, so a mutation
+  sleeping out a `Retry`-verdict (or budget) backoff — not in flight —
+  was kept and kept sending after the clear. `clear()` now keeps only
+  genuinely syncing mutations and marks them discard-on-settle: their
+  current attempt may land, but a failed attempt settles
+  `MutationDiscarded` instead of re-entering the retry loop, honoring the
+  documented "no further mutations are processed" contract.
+- **Legacy records' null `operationId` was silently replaced on
+  recovery.** The recovery path handed the record's (deliberately null)
+  id into a constructor that mints a fresh one — every crash-replay of a
+  pre-0.7.0 record sent a different UUID to the server, breaking
+  server-side dedupe for apps that forward the key only when non-null.
+  Recovery now preserves null verbatim
+  (`PendingMutation.recovered`).
 
 ## 0.6.0
 

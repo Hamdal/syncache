@@ -1205,7 +1205,9 @@ class Syncache<T> {
   /// Discards every pending mutation whose cache key lives in [scope]
   /// (keys prefixed `'$scope:'`) and deletes their outbox records, so a
   /// signed-out account's queued writes can never replay into another
-  /// account's session. Returns the number of discarded mutations.
+  /// account's session. Returns the number of cleared mutations —
+  /// including in-flight ones (see below) — and resolves only after the
+  /// outbox deletes have landed.
   ///
   /// The scope is carried by the cache-key prefix — that is the documented
   /// contract: `scoped.mutate` prefixes keys with `'$scope:'`, so a scoped
@@ -1213,8 +1215,12 @@ class Syncache<T> {
   /// a look-alike key is by definition in that namespace.)
   ///
   /// In-flight (already sending) mutations are not removed — an HTTP
-  /// request cannot be retracted; they settle on their own and their
-  /// records are deleted then.
+  /// request cannot be retracted — but they are **not exempt from the
+  /// guarantee**: each is marked discard-on-settle (the attempt never
+  /// retries: a failure, a `Retry` verdict, or a thrown conflict drops it,
+  /// while a success settles normally since the write has landed) and its
+  /// durable outbox record is deleted during this call, so a process death
+  /// mid-request cannot replay the signed-out account's write either.
   ///
   /// ## Account-switch recipe
   ///
@@ -1269,11 +1275,15 @@ class Syncache<T> {
     return _mutationQueue.isSyncedStream;
   }
 
-  /// Removes all pending mutations from the sync queue.
+  /// Removes all pending mutations from the sync queue. No further
+  /// mutations are processed.
   ///
-  /// The mutation currently syncing (if any) is allowed to finish, but no
-  /// further mutations are processed. Removed mutations' handles settle
-  /// with [MutationDiscarded].
+  /// The mutation currently syncing (if any) is allowed to finish its
+  /// current attempt — a success settles [MutationSuccess] — but a failed
+  /// attempt is **not** retried: the mutation is dropped and its handle
+  /// settles with [MutationDiscarded]. A retrying (backoff-sleeping)
+  /// mutation is removed outright, cancelling its retry. All removed
+  /// mutations' handles settle with [MutationDiscarded].
   void clearPendingMutations() {
     _checkNotDisposed();
     _mutationQueue.clear();
