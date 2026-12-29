@@ -1,11 +1,22 @@
 ## Unreleased
 
+### Added
+
+- `HiveMutationOutbox` persists the 0.7.0 record fields (`entityKey`,
+  `mutationKind`, `operationId`), so keyed coalescing and replay-safe
+  operation ids survive process death. Records written by 0.6.0 (without
+  these keys) keep replaying unchanged; a record whose `mutationKind`
+  value is unknown is treated as corrupted — skipped and reported via
+  `onError` instead of silently dropping its coalescing axis.
+
 ### Changed
 
+- `HiveMutationOutbox.loadAll` orders by the composite
+  `(seq, queuedAt, id)` — the core `MutationOutbox.loadAll` contract —
+  instead of `seq` alone. No behavior change for records enqueued through
+  `Syncache.mutate` (monotonic seqs).
 - `syncache` constraint will widen to the 0.7.0 core train at release
-  (locked to 0.6.0 until then). `HiveMutationOutbox.loadAll` will switch to
-  the composite `(seq, queuedAt, id)` ordering when the outbox-semantics
-  milestone adds record fields; no behavior change for existing records.
+  (locked to 0.6.0 until then).
 
 ## 0.6.0
 

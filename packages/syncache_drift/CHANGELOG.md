@@ -2,13 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+- The `mutation_outbox` table gains three nullable columns — `entity_key`,
+  `mutation_kind`, `operation_id` — persisted by `DriftMutationOutbox` so
+  keyed coalescing and replay-safe operation ids survive process death.
+  `SyncacheDriftDatabase` migrates schema v1 (0.6.0) to v2 in place with
+  `ADD COLUMN`: existing rows keep replaying with all new fields null. A
+  row whose `mutation_kind` value is unknown is treated as corrupted —
+  skipped and reported via `onError` instead of silently dropping its
+  coalescing axis.
+
 ### Changed
 
+- `DriftMutationOutbox.loadAll` orders by the composite
+  `(seq, queued_at, id)` — the core `MutationOutbox.loadAll` contract —
+  instead of `seq` alone. No behavior change for records enqueued through
+  `Syncache.mutate` (monotonic seqs).
 - `syncache` constraint will widen to the 0.7.0 core train at release
-  (locked to 0.6.0 until then). `DriftMutationOutbox` will gain the new
-  record columns (`entityKey`, `mutationKind`, `operationId`) with a
-  schema migration in the outbox-semantics release; no behavior change
-  for existing rows.
+  (locked to 0.6.0 until then).
 
 ## 0.6.0
 

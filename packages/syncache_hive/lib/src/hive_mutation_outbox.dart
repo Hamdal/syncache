@@ -27,6 +27,16 @@ import 'package:syncache/syncache.dart';
 ///
 /// A corrupted record (e.g. written by a different schema version) is
 /// skipped and reported through [onError] — it never crashes [loadAll].
+///
+/// ## Schema evolution
+///
+/// Since 0.7.0, records also carry the keyed-coalescing and replay-safety
+/// fields (`entityKey`, `mutationKind`, `operationId`), written as absent
+/// keys when null. Boxes written by 0.6.0 open as-is: absent keys decode
+/// back to null, so old records keep replaying unchanged. A record whose
+/// `mutationKind` value is not a known kind is treated as corrupted
+/// (skipped + reported via [onError]) rather than silently dropping
+/// coalescing metadata.
 class HiveMutationOutbox implements MutationOutbox {
   final Box<Map<dynamic, dynamic>> _box;
   final void Function(Object error)? onError;
@@ -114,6 +124,12 @@ class HiveMutationOutbox implements MutationOutbox {
         // JSON-safe by contract; Hive preserves maps/lists/scalars as-is.
         if (record.optimisticSnapshot != null)
           'optimisticSnapshot': record.optimisticSnapshot,
+        // 0.7.0 fields — nulls are written as absent keys so the shape of
+        // pre-0.7.0-style records stays stable across save/decode.
+        if (record.entityKey != null) 'entityKey': record.entityKey,
+        if (record.mutationKind != null)
+          'mutationKind': record.mutationKind!.name,
+        if (record.operationId != null) 'operationId': record.operationId,
       });
     });
   }
@@ -143,9 +159,21 @@ class HiveMutationOutbox implements MutationOutbox {
           onError?.call(e);
         }
       }
-      records.sort((a, b) => a.seq.compareTo(b.seq));
+      records.sort(_compositeOrder);
       return records;
     });
+  }
+
+  /// The composite `(seq, queuedAt, id)` order — the [MutationOutbox.loadAll]
+  /// contract, matching `MemoryMutationOutbox` in core. `seq` alone is not
+  /// enough: coalesced replacements and hand-restored records can share a
+  /// seq, and the tiebreak must be deterministic across backends.
+  static int _compositeOrder(PendingMutationRecord a, PendingMutationRecord b) {
+    final bySeq = a.seq.compareTo(b.seq);
+    if (bySeq != 0) return bySeq;
+    final byTime = a.queuedAt.compareTo(b.queuedAt);
+    if (byTime != 0) return byTime;
+    return a.id.compareTo(b.id);
   }
 
   PendingMutationRecord _decode(dynamic boxKey, Map<dynamic, dynamic> raw) {
@@ -156,6 +184,14 @@ class HiveMutationOutbox implements MutationOutbox {
     if (id is! String || key is! String || seq is! int) {
       throw FormatException('Malformed outbox record', raw);
     }
+    final entityKey = raw['entityKey'];
+    final operationId = raw['operationId'];
+    if (entityKey != null && entityKey is! String) {
+      throw FormatException('Malformed entityKey', raw);
+    }
+    if (operationId != null && operationId is! String) {
+      throw FormatException('Malformed operationId', raw);
+    }
     return PendingMutationRecord(
       id: id,
       key: key,
@@ -165,6 +201,24 @@ class HiveMutationOutbox implements MutationOutbox {
           ? DateTime.fromMillisecondsSinceEpoch(queuedAtMs)
           : throw FormatException('Malformed queuedAtMs', raw),
       optimisticSnapshot: raw['optimisticSnapshot'],
+      entityKey: entityKey as String?,
+      mutationKind: _decodeMutationKind(raw['mutationKind'], raw),
+      operationId: operationId as String?,
     );
+  }
+
+  /// Decodes the stringified [MutationKind], treating an unknown value as
+  /// corruption — never silently dropping coalescing metadata. Absent keys
+  /// (records written by 0.6.0) decode to null.
+  MutationKind? _decodeMutationKind(Object? name, Map<dynamic, dynamic> raw) {
+    if (name == null) return null;
+    if (name is! String) {
+      throw FormatException('Malformed mutationKind', raw);
+    }
+    final kind = MutationKind.values.asNameMap()[name];
+    if (kind == null) {
+      throw FormatException('Unknown mutationKind: $name', raw);
+    }
+    return kind;
   }
 }

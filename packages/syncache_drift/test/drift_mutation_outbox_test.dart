@@ -202,6 +202,282 @@ void main() {
       await expectLater(outbox.loadAll(), throwsStateError);
     });
 
+    group('0.7.0 record fields (entityKey / mutationKind / operationId)', () {
+      PendingMutationRecord coalescingRecord(
+        String id,
+        int seq, {
+        MutationKind kind = MutationKind.upsert,
+        String entityKey = 'note:42',
+        String? operationId = 'op-1',
+      }) =>
+          PendingMutationRecord(
+            id: id,
+            key: 'k',
+            seq: seq,
+            payload: {'op': kind.name, 'n': seq},
+            queuedAt: DateTime.fromMillisecondsSinceEpoch(
+              1700000000000 + seq,
+            ),
+            entityKey: entityKey,
+            mutationKind: kind,
+            operationId: operationId,
+          );
+
+      test('new fields round-trip through save/loadAll', () async {
+        final outbox =
+            DriftMutationOutbox(db: SyncacheDriftDatabase.inMemory());
+        addTearDown(outbox.close);
+
+        await outbox.save(coalescingRecord('a', 1));
+        await outbox.save(
+          coalescingRecord(
+            'b',
+            2,
+            kind: MutationKind.delete,
+            entityKey: 'note:7',
+            operationId: 'op-2',
+          ),
+        );
+        await outbox.save(record('plain', 3));
+
+        final all = await outbox.loadAll();
+        expect(all.map((r) => r.id), ['a', 'b', 'plain']);
+        expect(all[0].entityKey, 'note:42');
+        expect(all[0].mutationKind, MutationKind.upsert);
+        expect(all[0].operationId, 'op-1');
+        expect(all[1].entityKey, 'note:7');
+        expect(all[1].mutationKind, MutationKind.delete);
+        expect(all[1].operationId, 'op-2');
+        expect(
+          all[2].entityKey,
+          isNull,
+          reason: 'records enqueued without coalescing decode back to null',
+        );
+        expect(all[2].mutationKind, isNull);
+        expect(all[2].operationId, isNull);
+      });
+
+      test('v1 (0.6.0) database migrates to v2; old rows replay with nulls',
+          () async {
+        final path = pathFor('migration_v1_v2');
+
+        // Build the state a real 0.6.0 → 0.7.0 upgrade starts from: a
+        // schema-v1 database whose `mutation_outbox` table predates the
+        // new columns, holding a 0.6.0-shape row.
+        final bootstrap = DriftMutationOutbox(
+          db: SyncacheDriftDatabase.openFile(path),
+        );
+        final bootstrapDb = bootstrap.db;
+        await bootstrapDb.customStatement('DROP TABLE mutation_outbox');
+        await bootstrapDb.customStatement(
+          'CREATE TABLE "mutation_outbox" ('
+          '"id" TEXT NOT NULL PRIMARY KEY, '
+          '"key" TEXT NOT NULL, '
+          '"seq" INTEGER NOT NULL, '
+          '"payload" TEXT NOT NULL, '
+          '"queued_at" INTEGER NOT NULL, '
+          '"optimistic_snapshot" TEXT NULL)',
+        );
+        await bootstrapDb
+            .customStatement('CREATE INDEX mutation_outbox_seq_idx '
+                'ON mutation_outbox (seq)');
+        await bootstrapDb.customStatement(
+          "INSERT INTO mutation_outbox "
+          "(id, key, seq, payload, queued_at, optimistic_snapshot) "
+          "VALUES ('legacy', 'k', 1, '{\"op\":\"x\"}', 1700000000000, NULL)",
+        );
+        await bootstrapDb.customStatement('PRAGMA user_version = 1');
+        await bootstrap.close();
+
+        // Reopening runs the 1 → 2 migration in place.
+        final outbox = DriftMutationOutbox(
+          db: SyncacheDriftDatabase.openFile(path),
+        );
+        addTearDown(outbox.close);
+        final all = await outbox.loadAll();
+        expect(
+          all,
+          hasLength(1),
+          reason: 'the 0.6.0 row survives the migration',
+        );
+        expect(all.single.id, 'legacy');
+        expect(all.single.entityKey, isNull);
+        expect(all.single.mutationKind, isNull);
+        expect(all.single.operationId, isNull);
+
+        // New-shape records coexist with the migrated one.
+        await outbox.save(coalescingRecord('new', 2));
+        await outbox.close();
+
+        // A second open after the migration is a no-op.
+        final reopened = DriftMutationOutbox(
+          db: SyncacheDriftDatabase.openFile(path),
+        );
+        addTearDown(reopened.close);
+        final all2 = await reopened.loadAll();
+        expect(all2.map((r) => r.id), ['legacy', 'new']);
+        expect(all2.first.entityKey, isNull);
+        expect(
+          all2.last.operationId,
+          'op-1',
+          reason: 'new records persist their fields across reopen',
+        );
+      });
+
+      test(
+          'unknown mutationKind is corrupted: skipped and reported via onError',
+          () async {
+        final errors = <Object>[];
+        final db = SyncacheDriftDatabase.inMemory();
+        final outbox = DriftMutationOutbox(db: db, onError: errors.add);
+        addTearDown(outbox.close);
+
+        await outbox.save(record('good', 1));
+        // A row whose mutation_kind is not a MutationKind name — e.g. from
+        // a newer schema. Written directly to keep it out of the API.
+        await db.customStatement(
+          "INSERT INTO mutation_outbox "
+          "(id, key, seq, payload, queued_at, entity_key, mutation_kind) "
+          "VALUES ('bad-kind', 'k', 2, '{}', 1700000000001, 'note:42', "
+          "'archive')",
+        );
+
+        final all = await outbox.loadAll();
+        expect(
+          all.map((r) => r.id),
+          ['good'],
+          reason: 'the unknown kind never silently drops its coalescing axis',
+        );
+        expect(errors, hasLength(1));
+        expect(errors.single, isA<FormatException>());
+      });
+
+      test('loadAll orders by the composite (seq, queuedAt, id)', () async {
+        final outbox =
+            DriftMutationOutbox(db: SyncacheDriftDatabase.inMemory());
+        addTearDown(outbox.close);
+
+        final base = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+        Future<PendingMutationRecord> at(
+          String id,
+          int seq,
+          DateTime queuedAt,
+        ) async {
+          final r = PendingMutationRecord(
+            id: id,
+            key: 'k',
+            seq: seq,
+            payload: const {},
+            queuedAt: queuedAt,
+          );
+          await outbox.save(r);
+          return r;
+        }
+
+        // Deliberately saved out of the expected final order.
+        await at('m', 5, base.add(const Duration(milliseconds: 2)));
+        await at('a', 5, base);
+        await at('z', 5, base);
+        await at('s', 4, base.add(const Duration(hours: 1)));
+
+        final all = await outbox.loadAll();
+        expect(
+          all.map((r) => r.id),
+          ['s', 'a', 'z', 'm'],
+          reason: 'seq first, then queuedAt for equal seqs, then id',
+        );
+      });
+
+      test(
+          'entityKey, mutationKind, and operationId survive a restart '
+          'through Syncache recovery', () async {
+        final path = pathFor('restart_coalescing_fields');
+        final outbox1 = DriftMutationOutbox(
+          db: SyncacheDriftDatabase.openFile(path),
+        );
+
+        // Session 1: offline, enqueue a keyed-coalescing mutation. The
+        // operation id is auto-generated and must be persisted as-is.
+        final store1 = DriftStore<String>(
+          db: outbox1.db,
+          fromJson: (json) => json['value'] as String,
+          toJson: (value) => {'value': value},
+        );
+        final offline = Syncache<String>(
+          store: store1,
+          network: const _Offline(),
+          outbox: outbox1,
+        );
+        await offline.set(key: 'notes', value: 'v0');
+        await offline.mutate(
+          key: 'notes',
+          entityKey: 'note:42',
+          mutationKind: MutationKind.upsert,
+          mutation: Mutation<String>(
+            apply: (_) => 'v1',
+            send: (ctx) async => const MutationVerdict.applied('v1-server'),
+          ),
+          payload: {'op': 'update'},
+        );
+        final persisted = await outbox1.loadAll();
+        expect(persisted, hasLength(1));
+        expect(persisted.single.entityKey, 'note:42');
+        expect(persisted.single.mutationKind, MutationKind.upsert);
+        final originalOperationId = persisted.single.operationId;
+        expect(originalOperationId, isNotNull);
+        offline.dispose();
+        await store1.close();
+        await outbox1.close();
+
+        // Session 2: fresh cache + outbox over the same database, online.
+        final db2 = SyncacheDriftDatabase.openFile(path);
+        final outbox2 = DriftMutationOutbox(db: db2);
+        addTearDown(outbox2.close);
+        final store2 = DriftStore<String>(
+          db: db2,
+          fromJson: (json) => json['value'] as String,
+          toJson: (value) => {'value': value},
+        );
+
+        final online = Syncache<String>(store: store2, outbox: outbox2);
+        addTearDown(online.dispose);
+        final recoveredRecords = <PendingMutationRecord>[];
+        final sendContexts = <MutationSendContext<String>>[];
+        final restored = await online.recoverPendingMutations(
+          (r) {
+            recoveredRecords.add(r);
+            return Future.value(
+              Mutation<String>(
+                apply: (_) => 'v1',
+                send: (ctx) async {
+                  sendContexts.add(ctx);
+                  return const MutationVerdict.applied('v1-server');
+                },
+              ),
+            );
+          },
+        );
+
+        expect(restored, 1);
+        expect(recoveredRecords.single.entityKey, 'note:42');
+        expect(recoveredRecords.single.mutationKind, MutationKind.upsert);
+        expect(
+          recoveredRecords.single.operationId,
+          originalOperationId,
+          reason: 'the persisted id is replayed byte-identical',
+        );
+        expect(sendContexts.single.entityKey, 'note:42');
+        expect(sendContexts.single.mutationKind, MutationKind.upsert);
+        expect(sendContexts.single.operationId, originalOperationId);
+
+        // Pump until the replay drains and the record is deleted.
+        for (var i = 0; i < 200 && (await outbox2.loadAll()).isNotEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(await outbox2.loadAll(), isEmpty);
+      });
+    });
+
     test('full cycle with Syncache: offline queue survives a restart',
         () async {
       final path = pathFor('full_cycle');

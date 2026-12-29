@@ -20,6 +20,10 @@ import 'drift_database.dart';
 /// [PendingMutationRecord.optimisticSnapshot] parity to the Hive outbox —
 /// exact-replay after process death.
 ///
+/// Since 0.7.0, rows also persist the keyed-coalescing and replay-safety
+/// fields (`entityKey`, `mutationKind`, `operationId`); see
+/// [SyncacheDriftDatabase.migration] for the v1 → v2 back-compat story.
+///
 /// ## Example
 ///
 /// ```dart
@@ -130,6 +134,9 @@ class DriftMutationOutbox implements MutationOutbox {
                     // JSON-safe by contract; encode to survive round-trips.
                     : jsonEncode(record.optimisticSnapshot),
               ),
+              entityKey: Value(record.entityKey),
+              mutationKind: Value(record.mutationKind?.name),
+              operationId: Value(record.operationId),
             ),
           );
     });
@@ -156,7 +163,11 @@ class DriftMutationOutbox implements MutationOutbox {
   Future<List<PendingMutationRecord>> loadAll() {
     return _withOperation(() async {
       final rows = await (db.select(db.mutationOutboxEntries)
-            ..orderBy([(tbl) => OrderingTerm.asc(tbl.seq)]))
+            ..orderBy([
+              (tbl) => OrderingTerm.asc(tbl.seq),
+              (tbl) => OrderingTerm.asc(tbl.queuedAt),
+              (tbl) => OrderingTerm.asc(tbl.id),
+            ]))
           .get();
       final records = <PendingMutationRecord>[];
       for (final row in rows) {
@@ -173,7 +184,9 @@ class DriftMutationOutbox implements MutationOutbox {
   }
 
   /// Decodes a row into a [PendingMutationRecord], throwing on malformed
-  /// JSON payloads so [loadAll] can treat the row as corrupted.
+  /// JSON payloads or an unknown [MutationKind] name so [loadAll] can treat
+  /// the row as corrupted. Null new-field columns (rows written by 0.6.0,
+  /// before the v2 migration added them) decode to null.
   PendingMutationRecord _decode(MutationOutboxRecord row) {
     return PendingMutationRecord(
       id: row.id,
@@ -184,7 +197,22 @@ class DriftMutationOutbox implements MutationOutbox {
       optimisticSnapshot: row.optimisticSnapshot == null
           ? null
           : jsonDecode(row.optimisticSnapshot!),
+      entityKey: row.entityKey,
+      mutationKind: row.mutationKind == null
+          ? null
+          : _decodeMutationKind(row.mutationKind!),
+      operationId: row.operationId,
     );
+  }
+
+  /// Decodes the stringified [MutationKind], treating an unknown value as
+  /// corruption — never silently dropping coalescing metadata.
+  MutationKind _decodeMutationKind(String name) {
+    final kind = MutationKind.values.asNameMap()[name];
+    if (kind == null) {
+      throw FormatException('Unknown mutationKind: $name');
+    }
+    return kind;
   }
 
   /// Decodes a JSON object column, failing loudly on non-object payloads so

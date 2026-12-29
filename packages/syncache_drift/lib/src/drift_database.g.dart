@@ -634,9 +634,36 @@ class $MutationOutboxEntriesTable extends MutationOutboxEntries
   late final GeneratedColumn<String> optimisticSnapshot =
       GeneratedColumn<String>('optimistic_snapshot', aliasedName, true,
           type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _entityKeyMeta =
+      const VerificationMeta('entityKey');
   @override
-  List<GeneratedColumn> get $columns =>
-      [id, key, seq, payload, queuedAt, optimisticSnapshot];
+  late final GeneratedColumn<String> entityKey = GeneratedColumn<String>(
+      'entity_key', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _mutationKindMeta =
+      const VerificationMeta('mutationKind');
+  @override
+  late final GeneratedColumn<String> mutationKind = GeneratedColumn<String>(
+      'mutation_kind', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _operationIdMeta =
+      const VerificationMeta('operationId');
+  @override
+  late final GeneratedColumn<String> operationId = GeneratedColumn<String>(
+      'operation_id', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  @override
+  List<GeneratedColumn> get $columns => [
+        id,
+        key,
+        seq,
+        payload,
+        queuedAt,
+        optimisticSnapshot,
+        entityKey,
+        mutationKind,
+        operationId
+      ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -683,6 +710,22 @@ class $MutationOutboxEntriesTable extends MutationOutboxEntries
           optimisticSnapshot.isAcceptableOrUnknown(
               data['optimistic_snapshot']!, _optimisticSnapshotMeta));
     }
+    if (data.containsKey('entity_key')) {
+      context.handle(_entityKeyMeta,
+          entityKey.isAcceptableOrUnknown(data['entity_key']!, _entityKeyMeta));
+    }
+    if (data.containsKey('mutation_kind')) {
+      context.handle(
+          _mutationKindMeta,
+          mutationKind.isAcceptableOrUnknown(
+              data['mutation_kind']!, _mutationKindMeta));
+    }
+    if (data.containsKey('operation_id')) {
+      context.handle(
+          _operationIdMeta,
+          operationId.isAcceptableOrUnknown(
+              data['operation_id']!, _operationIdMeta));
+    }
     return context;
   }
 
@@ -704,6 +747,12 @@ class $MutationOutboxEntriesTable extends MutationOutboxEntries
           .read(DriftSqlType.int, data['${effectivePrefix}queued_at'])!,
       optimisticSnapshot: attachedDatabase.typeMapping.read(
           DriftSqlType.string, data['${effectivePrefix}optimistic_snapshot']),
+      entityKey: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}entity_key']),
+      mutationKind: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}mutation_kind']),
+      operationId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}operation_id']),
     );
   }
 
@@ -735,13 +784,34 @@ class MutationOutboxRecord extends DataClass
   /// Persisting this lets recovery replay the *exact* pre-death optimistic
   /// value, matching the behavior of the Hive outbox.
   final String? optimisticSnapshot;
+
+  /// The entity this mutation targets under keyed coalescing, or `null`
+  /// for records written without `mutate(entityKey: ...)` (including all
+  /// rows persisted by 0.6.0).
+  ///
+  /// Persisted so replayed records coalesce under the same rules as fresh
+  /// ones — see `PendingMutationRecord.entityKey` in `syncache`.
+  final String? entityKey;
+
+  /// The coalescing intent for [entityKey], stored as the [MutationKind]
+  /// name (`'upsert' | 'delete'`); `null` exactly when [entityKey] is null.
+  /// An unknown value is treated as a corrupted row by
+  /// [DriftMutationOutbox.loadAll].
+  final String? mutationKind;
+
+  /// Stable idempotency key persisted so retries and crash-replay keep the
+  /// identical id; `null` for rows persisted by 0.6.0.
+  final String? operationId;
   const MutationOutboxRecord(
       {required this.id,
       required this.key,
       required this.seq,
       required this.payload,
       required this.queuedAt,
-      this.optimisticSnapshot});
+      this.optimisticSnapshot,
+      this.entityKey,
+      this.mutationKind,
+      this.operationId});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -752,6 +822,15 @@ class MutationOutboxRecord extends DataClass
     map['queued_at'] = Variable<int>(queuedAt);
     if (!nullToAbsent || optimisticSnapshot != null) {
       map['optimistic_snapshot'] = Variable<String>(optimisticSnapshot);
+    }
+    if (!nullToAbsent || entityKey != null) {
+      map['entity_key'] = Variable<String>(entityKey);
+    }
+    if (!nullToAbsent || mutationKind != null) {
+      map['mutation_kind'] = Variable<String>(mutationKind);
+    }
+    if (!nullToAbsent || operationId != null) {
+      map['operation_id'] = Variable<String>(operationId);
     }
     return map;
   }
@@ -766,6 +845,15 @@ class MutationOutboxRecord extends DataClass
       optimisticSnapshot: optimisticSnapshot == null && nullToAbsent
           ? const Value.absent()
           : Value(optimisticSnapshot),
+      entityKey: entityKey == null && nullToAbsent
+          ? const Value.absent()
+          : Value(entityKey),
+      mutationKind: mutationKind == null && nullToAbsent
+          ? const Value.absent()
+          : Value(mutationKind),
+      operationId: operationId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(operationId),
     );
   }
 
@@ -780,6 +868,9 @@ class MutationOutboxRecord extends DataClass
       queuedAt: serializer.fromJson<int>(json['queuedAt']),
       optimisticSnapshot:
           serializer.fromJson<String?>(json['optimisticSnapshot']),
+      entityKey: serializer.fromJson<String?>(json['entityKey']),
+      mutationKind: serializer.fromJson<String?>(json['mutationKind']),
+      operationId: serializer.fromJson<String?>(json['operationId']),
     );
   }
   @override
@@ -792,6 +883,9 @@ class MutationOutboxRecord extends DataClass
       'payload': serializer.toJson<String>(payload),
       'queuedAt': serializer.toJson<int>(queuedAt),
       'optimisticSnapshot': serializer.toJson<String?>(optimisticSnapshot),
+      'entityKey': serializer.toJson<String?>(entityKey),
+      'mutationKind': serializer.toJson<String?>(mutationKind),
+      'operationId': serializer.toJson<String?>(operationId),
     };
   }
 
@@ -801,7 +895,10 @@ class MutationOutboxRecord extends DataClass
           int? seq,
           String? payload,
           int? queuedAt,
-          Value<String?> optimisticSnapshot = const Value.absent()}) =>
+          Value<String?> optimisticSnapshot = const Value.absent(),
+          Value<String?> entityKey = const Value.absent(),
+          Value<String?> mutationKind = const Value.absent(),
+          Value<String?> operationId = const Value.absent()}) =>
       MutationOutboxRecord(
         id: id ?? this.id,
         key: key ?? this.key,
@@ -811,6 +908,10 @@ class MutationOutboxRecord extends DataClass
         optimisticSnapshot: optimisticSnapshot.present
             ? optimisticSnapshot.value
             : this.optimisticSnapshot,
+        entityKey: entityKey.present ? entityKey.value : this.entityKey,
+        mutationKind:
+            mutationKind.present ? mutationKind.value : this.mutationKind,
+        operationId: operationId.present ? operationId.value : this.operationId,
       );
   MutationOutboxRecord copyWithCompanion(MutationOutboxEntriesCompanion data) {
     return MutationOutboxRecord(
@@ -822,6 +923,12 @@ class MutationOutboxRecord extends DataClass
       optimisticSnapshot: data.optimisticSnapshot.present
           ? data.optimisticSnapshot.value
           : this.optimisticSnapshot,
+      entityKey: data.entityKey.present ? data.entityKey.value : this.entityKey,
+      mutationKind: data.mutationKind.present
+          ? data.mutationKind.value
+          : this.mutationKind,
+      operationId:
+          data.operationId.present ? data.operationId.value : this.operationId,
     );
   }
 
@@ -833,14 +940,17 @@ class MutationOutboxRecord extends DataClass
           ..write('seq: $seq, ')
           ..write('payload: $payload, ')
           ..write('queuedAt: $queuedAt, ')
-          ..write('optimisticSnapshot: $optimisticSnapshot')
+          ..write('optimisticSnapshot: $optimisticSnapshot, ')
+          ..write('entityKey: $entityKey, ')
+          ..write('mutationKind: $mutationKind, ')
+          ..write('operationId: $operationId')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, key, seq, payload, queuedAt, optimisticSnapshot);
+  int get hashCode => Object.hash(id, key, seq, payload, queuedAt,
+      optimisticSnapshot, entityKey, mutationKind, operationId);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -850,7 +960,10 @@ class MutationOutboxRecord extends DataClass
           other.seq == this.seq &&
           other.payload == this.payload &&
           other.queuedAt == this.queuedAt &&
-          other.optimisticSnapshot == this.optimisticSnapshot);
+          other.optimisticSnapshot == this.optimisticSnapshot &&
+          other.entityKey == this.entityKey &&
+          other.mutationKind == this.mutationKind &&
+          other.operationId == this.operationId);
 }
 
 class MutationOutboxEntriesCompanion
@@ -861,6 +974,9 @@ class MutationOutboxEntriesCompanion
   final Value<String> payload;
   final Value<int> queuedAt;
   final Value<String?> optimisticSnapshot;
+  final Value<String?> entityKey;
+  final Value<String?> mutationKind;
+  final Value<String?> operationId;
   final Value<int> rowid;
   const MutationOutboxEntriesCompanion({
     this.id = const Value.absent(),
@@ -869,6 +985,9 @@ class MutationOutboxEntriesCompanion
     this.payload = const Value.absent(),
     this.queuedAt = const Value.absent(),
     this.optimisticSnapshot = const Value.absent(),
+    this.entityKey = const Value.absent(),
+    this.mutationKind = const Value.absent(),
+    this.operationId = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   MutationOutboxEntriesCompanion.insert({
@@ -878,6 +997,9 @@ class MutationOutboxEntriesCompanion
     required String payload,
     required int queuedAt,
     this.optimisticSnapshot = const Value.absent(),
+    this.entityKey = const Value.absent(),
+    this.mutationKind = const Value.absent(),
+    this.operationId = const Value.absent(),
     this.rowid = const Value.absent(),
   })  : id = Value(id),
         key = Value(key),
@@ -891,6 +1013,9 @@ class MutationOutboxEntriesCompanion
     Expression<String>? payload,
     Expression<int>? queuedAt,
     Expression<String>? optimisticSnapshot,
+    Expression<String>? entityKey,
+    Expression<String>? mutationKind,
+    Expression<String>? operationId,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -900,6 +1025,9 @@ class MutationOutboxEntriesCompanion
       if (payload != null) 'payload': payload,
       if (queuedAt != null) 'queued_at': queuedAt,
       if (optimisticSnapshot != null) 'optimistic_snapshot': optimisticSnapshot,
+      if (entityKey != null) 'entity_key': entityKey,
+      if (mutationKind != null) 'mutation_kind': mutationKind,
+      if (operationId != null) 'operation_id': operationId,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -911,6 +1039,9 @@ class MutationOutboxEntriesCompanion
       Value<String>? payload,
       Value<int>? queuedAt,
       Value<String?>? optimisticSnapshot,
+      Value<String?>? entityKey,
+      Value<String?>? mutationKind,
+      Value<String?>? operationId,
       Value<int>? rowid}) {
     return MutationOutboxEntriesCompanion(
       id: id ?? this.id,
@@ -919,6 +1050,9 @@ class MutationOutboxEntriesCompanion
       payload: payload ?? this.payload,
       queuedAt: queuedAt ?? this.queuedAt,
       optimisticSnapshot: optimisticSnapshot ?? this.optimisticSnapshot,
+      entityKey: entityKey ?? this.entityKey,
+      mutationKind: mutationKind ?? this.mutationKind,
+      operationId: operationId ?? this.operationId,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -944,6 +1078,15 @@ class MutationOutboxEntriesCompanion
     if (optimisticSnapshot.present) {
       map['optimistic_snapshot'] = Variable<String>(optimisticSnapshot.value);
     }
+    if (entityKey.present) {
+      map['entity_key'] = Variable<String>(entityKey.value);
+    }
+    if (mutationKind.present) {
+      map['mutation_kind'] = Variable<String>(mutationKind.value);
+    }
+    if (operationId.present) {
+      map['operation_id'] = Variable<String>(operationId.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -959,6 +1102,9 @@ class MutationOutboxEntriesCompanion
           ..write('payload: $payload, ')
           ..write('queuedAt: $queuedAt, ')
           ..write('optimisticSnapshot: $optimisticSnapshot, ')
+          ..write('entityKey: $entityKey, ')
+          ..write('mutationKind: $mutationKind, ')
+          ..write('operationId: $operationId, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1338,6 +1484,9 @@ typedef $$MutationOutboxEntriesTableCreateCompanionBuilder
   required String payload,
   required int queuedAt,
   Value<String?> optimisticSnapshot,
+  Value<String?> entityKey,
+  Value<String?> mutationKind,
+  Value<String?> operationId,
   Value<int> rowid,
 });
 typedef $$MutationOutboxEntriesTableUpdateCompanionBuilder
@@ -1348,6 +1497,9 @@ typedef $$MutationOutboxEntriesTableUpdateCompanionBuilder
   Value<String> payload,
   Value<int> queuedAt,
   Value<String?> optimisticSnapshot,
+  Value<String?> entityKey,
+  Value<String?> mutationKind,
+  Value<String?> operationId,
   Value<int> rowid,
 });
 
@@ -1378,6 +1530,15 @@ class $$MutationOutboxEntriesTableFilterComposer
   ColumnFilters<String> get optimisticSnapshot => $composableBuilder(
       column: $table.optimisticSnapshot,
       builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get entityKey => $composableBuilder(
+      column: $table.entityKey, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get mutationKind => $composableBuilder(
+      column: $table.mutationKind, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get operationId => $composableBuilder(
+      column: $table.operationId, builder: (column) => ColumnFilters(column));
 }
 
 class $$MutationOutboxEntriesTableOrderingComposer
@@ -1407,6 +1568,16 @@ class $$MutationOutboxEntriesTableOrderingComposer
   ColumnOrderings<String> get optimisticSnapshot => $composableBuilder(
       column: $table.optimisticSnapshot,
       builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get entityKey => $composableBuilder(
+      column: $table.entityKey, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get mutationKind => $composableBuilder(
+      column: $table.mutationKind,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get operationId => $composableBuilder(
+      column: $table.operationId, builder: (column) => ColumnOrderings(column));
 }
 
 class $$MutationOutboxEntriesTableAnnotationComposer
@@ -1435,6 +1606,15 @@ class $$MutationOutboxEntriesTableAnnotationComposer
 
   GeneratedColumn<String> get optimisticSnapshot => $composableBuilder(
       column: $table.optimisticSnapshot, builder: (column) => column);
+
+  GeneratedColumn<String> get entityKey =>
+      $composableBuilder(column: $table.entityKey, builder: (column) => column);
+
+  GeneratedColumn<String> get mutationKind => $composableBuilder(
+      column: $table.mutationKind, builder: (column) => column);
+
+  GeneratedColumn<String> get operationId => $composableBuilder(
+      column: $table.operationId, builder: (column) => column);
 }
 
 class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
@@ -1474,6 +1654,9 @@ class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
             Value<String> payload = const Value.absent(),
             Value<int> queuedAt = const Value.absent(),
             Value<String?> optimisticSnapshot = const Value.absent(),
+            Value<String?> entityKey = const Value.absent(),
+            Value<String?> mutationKind = const Value.absent(),
+            Value<String?> operationId = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               MutationOutboxEntriesCompanion(
@@ -1483,6 +1666,9 @@ class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
             payload: payload,
             queuedAt: queuedAt,
             optimisticSnapshot: optimisticSnapshot,
+            entityKey: entityKey,
+            mutationKind: mutationKind,
+            operationId: operationId,
             rowid: rowid,
           ),
           createCompanionCallback: ({
@@ -1492,6 +1678,9 @@ class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
             required String payload,
             required int queuedAt,
             Value<String?> optimisticSnapshot = const Value.absent(),
+            Value<String?> entityKey = const Value.absent(),
+            Value<String?> mutationKind = const Value.absent(),
+            Value<String?> operationId = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               MutationOutboxEntriesCompanion.insert(
@@ -1501,6 +1690,9 @@ class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
             payload: payload,
             queuedAt: queuedAt,
             optimisticSnapshot: optimisticSnapshot,
+            entityKey: entityKey,
+            mutationKind: mutationKind,
+            operationId: operationId,
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0

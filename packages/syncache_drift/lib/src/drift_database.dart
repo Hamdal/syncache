@@ -94,6 +94,24 @@ class MutationOutboxEntries extends Table {
   /// value, matching the behavior of the Hive outbox.
   TextColumn get optimisticSnapshot => text().nullable()();
 
+  /// The entity this mutation targets under keyed coalescing, or `null`
+  /// for records written without `mutate(entityKey: ...)` (including all
+  /// rows persisted by 0.6.0).
+  ///
+  /// Persisted so replayed records coalesce under the same rules as fresh
+  /// ones — see `PendingMutationRecord.entityKey` in `syncache`.
+  TextColumn get entityKey => text().nullable()();
+
+  /// The coalescing intent for [entityKey], stored as the [MutationKind]
+  /// name (`'upsert' | 'delete'`); `null` exactly when [entityKey] is null.
+  /// An unknown value is treated as a corrupted row by
+  /// [DriftMutationOutbox.loadAll].
+  TextColumn get mutationKind => text().nullable()();
+
+  /// Stable idempotency key persisted so retries and crash-replay keep the
+  /// identical id; `null` for rows persisted by 0.6.0.
+  TextColumn get operationId => text().nullable()();
+
   @override
   String get tableName => 'mutation_outbox';
 
@@ -151,6 +169,11 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
   /// a background isolate.
   ///
   /// Parent directories are created if necessary.
+  ///
+  /// A database written by a 0.6.0 release (schema v1) upgrades in place:
+  /// the three nullable outbox columns are added with `ALTER TABLE`, so
+  /// existing rows keep replaying with all new fields null. See
+  /// [migration].
   SyncacheDriftDatabase.openFile(String path) : super(_openLazyFile(path));
 
   /// Creates an in-memory database (primarily useful for tests).
@@ -166,6 +189,31 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
     });
   }
 
+  /// In-place schema evolution. v1 (0.6.0) → v2 (0.7.0): the `mutation_outbox`
+  /// table gains the nullable `entity_key`, `mutation_kind`, and `operation_id`
+  /// columns. `ADD COLUMN` never touches existing rows — a record persisted
+  /// by 0.6.0 reads back with all new fields null and keeps replaying
+  /// unchanged.
   @override
-  int get schemaVersion => 1;
+  MigrationStrategy get migration => MigrationStrategy(
+        onUpgrade: (m, from, to) async {
+          if (from < 2) {
+            await m.addColumn(
+              mutationOutboxEntries,
+              mutationOutboxEntries.entityKey,
+            );
+            await m.addColumn(
+              mutationOutboxEntries,
+              mutationOutboxEntries.mutationKind,
+            );
+            await m.addColumn(
+              mutationOutboxEntries,
+              mutationOutboxEntries.operationId,
+            );
+          }
+        },
+      );
+
+  @override
+  int get schemaVersion => 2;
 }
