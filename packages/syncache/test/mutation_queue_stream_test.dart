@@ -37,14 +37,14 @@ void main() {
           key: 'k',
           mutation: Mutation<String>(
             apply: (v) => 'm1',
-            send: (_) => gate.future,
+            send: (ctx) => gate.future.then(MutationVerdict.applied),
           ),
         );
         await cache.mutate(
           key: 'k',
           mutation: Mutation<String>(
             apply: (v) => 'm2',
-            send: (_) async => 'done',
+            send: (ctx) async => MutationVerdict.applied('done'),
           ),
         );
         expect(cache.pendingMutationCount, 2);
@@ -74,7 +74,7 @@ void main() {
           key: 'k',
           mutation: Mutation<String>(
             apply: (v) => 'm1',
-            send: (_) async => 'server',
+            send: (ctx) async => MutationVerdict.applied('server'),
           ),
         );
         await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -101,7 +101,7 @@ void main() {
           key: 'k',
           mutation: Mutation<String>(
             apply: (v) => 'm1',
-            send: (_) async => 'server',
+            send: (ctx) async => MutationVerdict.applied('server'),
           ),
         );
         await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -122,7 +122,7 @@ void main() {
           key: 'k',
           mutation: Mutation<String>(
             apply: (v) => 'm1',
-            send: (_) => gate.future,
+            send: (ctx) => gate.future.then(MutationVerdict.applied),
           ),
         );
 
@@ -153,7 +153,7 @@ void main() {
           key: 'k',
           mutation: Mutation<String>(
             apply: (v) => 'm1',
-            send: (_) => gate.future,
+            send: (ctx) => gate.future.then(MutationVerdict.applied),
           ),
         );
 
@@ -176,7 +176,7 @@ void main() {
           key: 'k',
           mutation: Mutation<String>(
             apply: (v) => 'm1',
-            send: (_) => gate.future,
+            send: (ctx) => gate.future.then(MutationVerdict.applied),
           ),
         );
 

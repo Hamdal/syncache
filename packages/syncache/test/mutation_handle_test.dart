@@ -37,7 +37,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'optimistic',
-          send: (_) async => 'server-confirmed',
+          send: (ctx) async => MutationVerdict.applied('server-confirmed'),
         ),
       );
       expect(handle.isSettled, isFalse,
@@ -68,7 +68,7 @@ void main() {
             if (sendCount == 1) {
               throw Exception('flaky network');
             }
-            return 'confirmed-after-retry';
+            return MutationVerdict.applied('confirmed-after-retry');
           },
         ),
       );
@@ -152,7 +152,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
       );
       expect(offlineCache.pendingMutationCount, 1);
@@ -175,7 +175,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
       );
       expect(offlineCache.pendingMutationCount, 1);
@@ -195,14 +195,14 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'm1',
-          send: (_) => gate1.future,
+          send: (ctx) => gate1.future.then(MutationVerdict.applied),
         ),
       );
       final handle2 = await cache.mutate(
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'm2',
-          send: (_) async => 'server-2',
+          send: (ctx) async => MutationVerdict.applied('server-2'),
         ),
       );
 
@@ -226,7 +226,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'optimistic',
-          send: (_) async => 'scoped-server',
+          send: (ctx) async => MutationVerdict.applied('scoped-server'),
         ),
       );
 

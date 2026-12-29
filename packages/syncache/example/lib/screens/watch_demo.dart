@@ -169,10 +169,10 @@ class _WatchDemoScreenState extends State<WatchDemoScreen> {
             if (firstIncomplete == -1) return current;
             return current.toggleTodo(current.items[firstIncomplete].id);
           },
-          send: (optimistic) async {
+          send: (ctx) async {
             // Simulate server delay
             await Future.delayed(const Duration(milliseconds: 500));
-            return optimistic;
+            return MutationVerdict.applied(ctx.value);
           },
         ),
       );

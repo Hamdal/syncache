@@ -21,14 +21,19 @@ export 'src/memory_store.dart' show MemoryStore;
 export 'src/shared_memory_store.dart' show SharedMemoryStore;
 export 'src/memory_mutation_outbox.dart' show MemoryMutationOutbox;
 export 'src/mutation_outbox.dart' show MutationOutbox;
-export 'src/pending_mutation_record.dart' show PendingMutationRecord;
+export 'src/pending_mutation_record.dart'
+    show PendingMutationRecord, MutationKind;
 export 'src/mutation.dart' show Mutation;
+export 'src/mutation_verdict.dart'
+    show MutationSendContext, MutationVerdict, Applied, Retry, Rejected;
 export 'src/mutation_handle.dart'
     show
         MutationHandle,
         MutationOutcome,
         MutationSuccess,
         MutationResolved,
+        MutationRejected,
+        MutationSuperseded,
         MutationFailure,
         MutationDiscarded;
 export 'src/network.dart' show Network, ReactiveNetwork, AlwaysOnline;

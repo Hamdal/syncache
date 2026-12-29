@@ -34,8 +34,10 @@ void main() {
                   Syncache<int>(store: store, outbox: MemoryMutationOutbox());
               return cache;
             },
-            resolveRecord: (record) async =>
-                Mutation<int>(apply: (v) => v, send: (v) async => v),
+            resolveRecord: (record) async => Mutation<int>(
+              apply: (v) => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
+            ),
           ),
         ],
       );
@@ -95,8 +97,10 @@ void main() {
           SyncacheBackgroundCacheRegistration<int>(
             createCache: () async =>
                 throw StateError('persistence failed to open'),
-            resolveRecord: (record) async =>
-                Mutation<int>(apply: (v) => v, send: (v) async => v),
+            resolveRecord: (record) async => Mutation<int>(
+              apply: (v) => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
+            ),
           ),
         ],
       );
@@ -119,8 +123,10 @@ void main() {
         registrations: [
           SyncacheBackgroundCacheRegistration<int>(
             createCache: () async => throw StateError('boom'),
-            resolveRecord: (record) async =>
-                Mutation<int>(apply: (v) => v, send: (v) async => v),
+            resolveRecord: (record) async => Mutation<int>(
+              apply: (v) => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
+            ),
           ),
         ],
       );
@@ -160,8 +166,10 @@ void main() {
             SyncacheBackgroundCacheRegistration<int>(
               createCache: () async =>
                   Syncache<int>(store: store, outbox: outbox),
-              resolveRecord: (record) async =>
-                  Mutation<int>(apply: (v) => v, send: (v) async => v),
+              resolveRecord: (record) async => Mutation<int>(
+                apply: (v) => v,
+                send: (ctx) async => MutationVerdict.applied(ctx.value),
+              ),
             ),
           ],
         ),

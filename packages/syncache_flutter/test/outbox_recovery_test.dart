@@ -32,7 +32,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'v1',
-          send: (_) async => 'v1-server',
+          send: (ctx) async => const MutationVerdict.applied('v1-server'),
         ),
         payload: {'op': 'update', 'n': 1},
       );
@@ -51,7 +51,7 @@ void main() {
           ),
           resolvePendingMutation: (record) async => Mutation<String>(
             apply: (_) => 'v${record.payload['n']}',
-            send: (_) async => 'v1-server',
+            send: (ctx) async => const MutationVerdict.applied('v1-server'),
           ),
           onRecovered: recoveredCounts.add,
           child: const SizedBox(),

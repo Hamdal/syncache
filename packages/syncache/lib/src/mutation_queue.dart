@@ -6,8 +6,10 @@ import 'metadata.dart';
 import 'mutation.dart';
 import 'mutation_handle.dart';
 import 'mutation_outbox.dart';
+import 'mutation_verdict.dart';
 import 'network.dart';
 import 'observer.dart';
+import 'operation_id.dart';
 import 'pending_mutation_info.dart';
 import 'pending_mutation_record.dart';
 import 'retry.dart';
@@ -29,6 +31,27 @@ class PendingMutation<T> {
   /// time. Persisted in the outbox (when configured) and used by recovery
   /// to replay the exact value instead of re-deriving it.
   final Object? optimisticSnapshot;
+
+  /// The coalescing axis (backend entity) under keyed coalescing. Non-null
+  /// exactly when [mutationKind] is non-null. Persisted on the record so
+  /// replayed mutations coalesce with fresh ones under the same rules.
+  final String? entityKey;
+
+  /// The coalescing intent for [entityKey] — see [MutationKind].
+  final MutationKind? mutationKind;
+
+  /// Stable idempotency key for the persisted record
+  /// ([PendingMutationRecord.operationId]): generated here when the app
+  /// did not supply one, so repeated `toRecord()` calls and crash-replays
+  /// see one stable value.
+  final String? operationId;
+
+  /// Honest per-process send counter — handed to the send context as
+  /// `attempt` and advanced on **every** send, whether the retry was
+  /// budget-driven (`retryIf`/`maxAttempts`) or server-advised (a `Retry`
+  /// verdict, which does not consume the budget). Not persisted; resets on
+  /// recovery.
+  int sendAttempts = 0;
 
   /// Mutable because it's updated when earlier mutations complete and the
   /// base value changes. Subsequent pending mutations for the same key have
@@ -74,11 +97,24 @@ class PendingMutation<T> {
     this.payload,
     this.optimisticSnapshot,
     this.conflictResolver,
+    this.entityKey,
+    this.mutationKind,
+    String? operationId,
     this.seq = 0,
     String? id,
-  })  : id = id ?? 'mut_${++_mutationIdCounter}',
+  })  : operationId = operationId ?? generateOperationId(),
+        id = id ?? 'mut_${++_mutationIdCounter}',
         queuedAt = DateTime.now(),
         status = PendingMutationStatus.pending {
+    // Loud in ALL modes (not an assert): a decoded outbox record carrying
+    // only one of the pair is malformed — recover() reports it via
+    // onOutboxReplayFailed and leaves the record in the outbox.
+    if ((entityKey == null) != (mutationKind == null)) {
+      throw StateError(
+        'PendingMutation: entityKey and mutationKind must be provided '
+        'together.',
+      );
+    }
     // Replayed mutations keep their original (possibly from a previous
     // process) id; seed the counter past it so freshly generated ids can
     // never collide with a still-pending replayed one.
@@ -121,6 +157,9 @@ class PendingMutation<T> {
       payload: payload ?? const {},
       queuedAt: queuedAt,
       optimisticSnapshot: optimisticSnapshot,
+      entityKey: entityKey,
+      mutationKind: mutationKind,
+      operationId: operationId,
     );
   }
 }
@@ -218,15 +257,96 @@ class MutationQueue<T> {
   /// `mutate()` resolves can never lose the write. The processing pass
   /// starts once the save has landed. Failures are reported via
   /// `onOutboxError` and never propagate.
+  ///
+  /// Keyed coalescing: when [mutation] carries an `entityKey` and a
+  /// superseding pending mutation exists for the same entity (per the
+  /// `MutationKind` precedence rules), it replaces that mutation — newest
+  /// intent wins, FIFO order relative to other entities preserved.
   Future<void> add(PendingMutation<T> mutation) {
-    _pendingMutations.add(mutation);
-    _notifyChanged();
+    final victim = _findCoalescingVictim(mutation);
+    if (victim != null) {
+      _supersede(victim, mutation);
+    } else {
+      _pendingMutations.add(mutation);
+      if (outbox != null) mutation.seq = ++_seqCounter;
+      _notifyChanged();
+    }
     if (outbox == null) {
       processQueue();
       return Future.value();
     }
-    mutation.seq = ++_seqCounter;
-    return _saveToOutbox(mutation).then((_) => processQueue());
+    if (victim == null) {
+      return _saveToOutbox(mutation).then((_) => processQueue());
+    }
+    // crash-safe (save-survivor-first) order: the survivor's record lands BEFORE the
+    // superseded record is deleted. A crash between the two leaves both on
+    // disk; the composite `(seq, queuedAt, id)` replay order converges on
+    // the survivor. The reverse order would lose the newest intent.
+    return _saveToOutbox(mutation).then((_) {
+      return _deleteFromOutbox(victim.id);
+    }).then((_) => processQueue());
+  }
+
+  /// Finds the pending mutation [mutation] supersedes, if any: the
+  /// last-enqueued non-in-flight mutation with the same `entityKey` whose
+  /// kind allows replacement per the precedence table
+  /// (`upsert` replaces `upsert`; `delete` replaces `upsert` or `delete`;
+  /// an `upsert` never replaces a pending `delete` — that mutation appends
+  /// instead, so the server sees delete-then-create).
+  ///
+  /// In-flight (`syncing`) mutations are exempt: an HTTP request cannot be
+  /// retracted, so the incoming mutation queues behind it and the existing
+  /// same-cache-key rebasing chains the values. A `retrying` mutation
+  /// (sleeping out backoff) *is* replaceable — coalescing cancels a doomed
+  /// retry.
+  PendingMutation<T>? _findCoalescingVictim(PendingMutation<T> mutation) {
+    if (mutation.entityKey == null) return null;
+    PendingMutation<T>? victim;
+    for (final candidate in _pendingMutations) {
+      if (candidate.entityKey != mutation.entityKey) continue;
+      if (candidate.status == PendingMutationStatus.syncing) continue;
+      if (!_supersedes(mutation.mutationKind!, candidate.mutationKind!)) {
+        continue;
+      }
+      // Keep the last match in list order — list order equals the
+      // composite outbox order, so after a crash-window recovery (two
+      // records, same entity key) the survivor replaces the newest one and
+      // the stale sibling replays first, converging on the survivor.
+      victim = candidate;
+    }
+    return victim;
+  }
+
+  /// Whether an incoming mutation of kind [incoming] replaces a pending
+  /// mutation of kind [pendingKind]. Returns false only for the one
+  /// append cell of the table: `upsert` after a pending `delete`.
+  static bool _supersedes(MutationKind incoming, MutationKind pendingKind) {
+    switch (incoming) {
+      case MutationKind.delete:
+        return true; // tombstone wins over upsert or delete
+      case MutationKind.upsert:
+        return pendingKind == MutationKind.upsert;
+    }
+  }
+
+  /// Replaces [victim] with [survivor] in the queue: same list index (the
+  /// `list order == seq order` invariant the processing loop depends on)
+  /// and same `seq` slot (coalescing never reorders the entity's write
+  /// relative to other entities).
+  ///
+  /// No store write: the survivor's optimistic value was computed at its
+  /// own enqueue, chained on top of the victim's applied write, so the
+  /// cache already reflects the newest intent. The victim's handle settles
+  /// [MutationSuperseded] and any in-flight save of its record
+  /// self-corrects via the `discarded` flag.
+  void _supersede(PendingMutation<T> victim, PendingMutation<T> survivor) {
+    final index = _pendingMutations.indexOf(victim);
+    _pendingMutations[index] = survivor;
+    survivor.seq = victim.seq;
+    victim.discarded = true;
+    notifyObservers((o) => o.onMutationSuperseded(victim.key, survivor.id));
+    victim.settle(MutationSuperseded<T>(survivor.id));
+    _notifyChanged();
   }
 
   /// Persists [mutation] to the outbox. Failures are reported via
@@ -391,6 +511,9 @@ class MutationQueue<T> {
           optimisticValue: optimisticValue,
           payload: record.payload,
           optimisticSnapshot: record.optimisticSnapshot,
+          entityKey: record.entityKey,
+          mutationKind: record.mutationKind,
+          operationId: record.operationId,
           seq: record.seq,
           id: record.id,
         ));
@@ -451,15 +574,54 @@ class MutationQueue<T> {
       _notifyChanged();
 
       try {
-        final serverValue =
-            await pending.mutation.send(pending.optimisticValue);
-
-        await _settleConfirmed(
-          pending,
-          serverValue,
-          MutationSuccess(serverValue),
-          (key) => notifyObservers((o) => o.onMutationSuccess(key)),
+        // The honest attempt counter advances on every send, budget- or
+        // verdict-driven; it feeds the context and (for server-advised
+        // retries) the backoff curve.
+        final ctx = MutationSendContext<T>(
+          value: pending.optimisticValue,
+          operationId: pending.operationId,
+          entityKey: pending.entityKey,
+          mutationKind: pending.mutationKind,
+          attempt: pending.sendAttempts,
         );
+        pending.sendAttempts++;
+        final verdict = await pending.mutation.send(ctx);
+
+        var rescheduleOffline = false;
+        switch (verdict) {
+          case Applied<T>(:final value):
+            await _settleConfirmed(
+              pending,
+              value,
+              MutationSuccess(value),
+              (key) => notifyObservers((o) => o.onMutationSuccess(key)),
+            );
+          case Rejected<T>(:final reason):
+            // Deterministic rejection (4xx-class): settle once, never
+            // retry, no budget burn. See _rejectPending.
+            _rejectPending(pending, reason);
+          case Retry<T>(:final after):
+            // Server-advised pacing: does NOT consume the retry budget
+            // (no retryCount++) and fires no onMutationRetry — that event
+            // reports errors, and pacing is not an error. The backoff is
+            // keyed on the honest attempt counter so a stream of `Retry()`
+            // verdicts backs off instead of spinning at the floor delay.
+            pending.status = PendingMutationStatus.retrying;
+            _notifyChanged();
+
+            final delay = after ?? retryConfig.delay(pending.sendAttempts - 1);
+            await Future<void>.delayed(delay);
+            if (!network.isOnline) rescheduleOffline = true;
+        }
+
+        if (rescheduleOffline) {
+          // Leave the mutation queued; the while-condition below stops the
+          // pass offline. It is re-attempted on the next flush (reconnect
+          // or manual).
+          pending.status = PendingMutationStatus.pending;
+          _notifyChanged();
+          break;
+        }
       } catch (e, st) {
         pending.lastError = e;
 
@@ -577,6 +739,34 @@ class MutationQueue<T> {
       stackTrace: st,
       retried: pending.retryCount,
     ));
+    _notifyChanged();
+  }
+
+  /// Settles [pending] as a deterministic server rejection (a `Rejected`
+  /// verdict from send): removed from the queue and the outbox, handle
+  /// settled with [MutationRejected], and
+  /// [SyncacheObserver.onMutationRejected] fired.
+  ///
+  /// Deliberately no store write, no invalidations, and no watcher
+  /// refetch: the optimistic value stays visible (consistent with the
+  /// failure semantics), and invalidating would refetch server state — a
+  /// hidden rollback that contradicts the documented policy. An app that
+  /// wants the server state after a rejection invalidates the key itself
+  /// off `onMutationRejected`.
+  ///
+  /// This is a *settled, understood* decision, distinct from
+  /// [_removeAndFail] (exhausted budget / unresolvable error): no
+  /// `onMutationRetryExhausted` fires.
+  void _rejectPending(PendingMutation<T> pending, Object? reason) {
+    pending.status = PendingMutationStatus.failed;
+    _notifyChanged();
+
+    _pendingMutations.remove(pending);
+    if (outbox != null) {
+      unawaited(_deleteFromOutbox(pending.id));
+    }
+    notifyObservers((o) => o.onMutationRejected(pending.key, reason));
+    pending.settle(MutationRejected<T>(reason));
     _notifyChanged();
   }
 

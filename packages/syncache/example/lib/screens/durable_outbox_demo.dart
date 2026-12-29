@@ -91,7 +91,8 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
       // Mutation from the serialized change.
       return Mutation<User>(
         apply: (user) => user.copyWith(name: record.payload['name'] as String),
-        send: (user) => fakeApi.updateUser(user),
+        send: (ctx) async =>
+            MutationVerdict.applied(await fakeApi.updateUser(ctx.value)),
       );
     });
     if (resolved > 0) {
@@ -126,7 +127,8 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
       key: 'user:profile',
       mutation: Mutation<User>(
         apply: (user) => user.copyWith(name: newName),
-        send: (user) => fakeApi.updateUser(user),
+        send: (ctx) async =>
+            MutationVerdict.applied(await fakeApi.updateUser(ctx.value)),
       ),
       payload: {'op': 'rename', 'name': newName},
       // Persist the optimistic value so recovery replays the exact

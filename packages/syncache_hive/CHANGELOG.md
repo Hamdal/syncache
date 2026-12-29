@@ -1,3 +1,12 @@
+## Unreleased
+
+### Changed
+
+- `syncache` constraint will widen to the 0.7.0 core train at release
+  (locked to 0.6.0 until then). `HiveMutationOutbox.loadAll` will switch to
+  the composite `(seq, queuedAt, id)` ordering when the outbox-semantics
+  milestone adds record fields; no behavior change for existing records.
+
 ## 0.6.0
 
 ### Changed

@@ -63,7 +63,7 @@ void main() {
           apply: (v) => 'optimistic',
           send: (_) async {
             sendCount++;
-            return 'server';
+            return MutationVerdict.applied('server');
           },
         ),
       );
@@ -113,7 +113,7 @@ void main() {
           apply: (v) => 'optimistic',
           send: (_) {
             sendCount++;
-            return gate.future;
+            return gate.future.then(MutationVerdict.applied);
           },
         ),
       );
@@ -145,7 +145,7 @@ void main() {
           key: 'k',
           mutation: Mutation<String>(
             apply: (v) => 'm$i',
-            send: (_) async => 'server-$i',
+            send: (ctx) async => MutationVerdict.applied('server-$i'),
           ),
         ));
       }
@@ -169,7 +169,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
       );
 
@@ -209,7 +209,7 @@ void main() {
           apply: (v) => 'optimistic',
           send: (_) async {
             sendCount++;
-            return 'server';
+            return MutationVerdict.applied('server');
           },
         ),
       );
@@ -241,7 +241,7 @@ void main() {
           apply: (v) => 'optimistic',
           send: (_) {
             sendCount++;
-            return gate.future;
+            return gate.future.then(MutationVerdict.applied);
           },
         ),
       );
@@ -267,7 +267,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
       );
       expect(cache.pendingMutationCount, 1);
@@ -301,7 +301,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
       );
       final id = cache.pendingMutationsSnapshot.single.id;
@@ -324,7 +324,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
       );
 

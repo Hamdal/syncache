@@ -100,6 +100,22 @@ abstract class SyncacheObserver {
   void onMutationRetryExhausted(
       String key, int totalAttempts, Object finalError) {}
 
+  /// Called when a pending mutation was **superseded** by a newer mutation
+  /// with the same `entityKey` (keyed coalescing). The superseded
+  /// mutation's handle settles with `MutationSuperseded`; [supersededById]
+  /// identifies the survivor. No retry, no error — this is the coalescing
+  /// working as designed (newest intent wins).
+  void onMutationSuperseded(String key, String supersededById) {}
+
+  /// Called when a mutation's [Mutation.send] returned a `Rejected`
+  /// verdict — the server deterministically rejected the write (4xx
+  /// class). Terminal: the mutation is removed from the queue and its
+  /// outbox record deleted; it is never retried. The optimistic value
+  /// remains in cache. [reason] is whatever the send surfaced from the
+  /// response. This is a *settled, understood* decision, distinct from
+  /// [onMutationRetryExhausted] (which reports an exhausted budget).
+  void onMutationRejected(String key, Object? reason) {}
+
   /// Called when a mutation's [Mutation.send] threw a
   /// [SyncacheConflictException] — the server reports the resource changed
   /// concurrently.

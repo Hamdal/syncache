@@ -70,7 +70,7 @@ import 'syncache_stats.dart';
 ///   key: 'user:123',
 ///   mutation: Mutation<User>(
 ///     apply: (user) => user.copyWith(name: 'New Name'),
-///     send: (user) => api.updateUser(user),
+///     send: (ctx) => MutationVerdict.applied(api.updateUser(ctx.value)),
 ///   ),
 /// );
 /// ```
@@ -956,11 +956,50 @@ class Syncache<T> {
   /// [Mutation.send] function is then queued for background sync to
   /// persist the change.
   ///
-  /// If `send` succeeds, the server's response replaces the optimistic value.
-  /// If `send` fails, the mutation remains queued and will retry when online.
+  /// If `send` succeeds (an `Applied` verdict), the server's response
+  /// replaces the optimistic value. A `Rejected` verdict settles the
+  /// mutation terminally (never retried; the optimistic value stays
+  /// visible and `onMutationRejected` fires). A `Retry` verdict re-attempts
+  /// after a server-advised delay without consuming the retry budget.
+  /// If `send` throws, the mutation remains queued and will retry when
+  /// online (or resolve via the conflict machinery for
+  /// `SyncacheConflictException`).
   ///
   /// Watchers of the [key] are notified of both the optimistic update
   /// and the eventual server confirmation.
+  ///
+  /// [operationId] optionally supplies the stable idempotency key for this
+  /// mutation's outbox record; when omitted a UUID-shaped id is generated.
+  /// It is identical across retries and crash-replays — surface it in
+  /// `send` via `MutationSendContext.operationId` (e.g. as an
+  /// `Idempotency-Key` header) so replays dedupe server-side. See the
+  /// README's "Replay safety" checklist.
+  ///
+  /// ## Keyed coalescing (`entityKey` + `mutationKind`)
+  ///
+  /// Pass **both** [entityKey] (the backend entity this mutation targets,
+  /// e.g. `'note:42'`) and [mutationKind] to opt this mutation into keyed
+  /// coalescing. When a mutation is enqueued for an entity that already has
+  /// a pending (not in-flight) mutation, the newer intent **replaces** the
+  /// older one instead of queueing behind it:
+  ///
+  /// | Pending ↓ / Incoming → | `MutationKind.upsert` | `MutationKind.delete` |
+  /// |---|---|---|
+  /// | `upsert` | replace (newest content wins) | replace (tombstone wins) |
+  /// | `delete` | **append** — never silently resurrect | replace (one tombstone) |
+  ///
+  /// The survivor settles the replaced mutation's handle with
+  /// `MutationSuperseded` and fires `onMutationSuperseded`; it inherits the
+  /// replaced mutation's outbox position, so cross-entity ordering is
+  /// preserved. This closes the silent-data-loss class where FIFO replay
+  /// over a version-preconditioned backend loses the newest edit: two
+  /// offline edits of one note now send **once**, with the newest content.
+  ///
+  /// Coalescing fits PUT/DELETE-shaped (upsert/tombstone) endpoints.
+  /// POST-create flows must not pass `entityKey`. The pair is validated:
+  /// passing only one throws [StateError]. [entityKey] works with or
+  /// without an outbox; entity keys are backend identity — scopes never
+  /// prefix them.
   ///
   /// Returns a [MutationHandle] for awaiting *this* mutation's server
   /// confirmation. The returned future completes as soon as the optimistic
@@ -972,7 +1011,7 @@ class Syncache<T> {
   ///   key: 'user:123',
   ///   mutation: Mutation<User>(
   ///     apply: (user) => user.copyWith(name: 'New Name'),
-  ///     send: (user) => api.updateUser(user),
+  ///     send: (ctx) => MutationVerdict.applied(api.updateUser(ctx.value)),
   ///   ),
   /// );
   ///
@@ -1045,6 +1084,9 @@ class Syncache<T> {
     Map<String, Object?>? payload,
     Object? optimisticSnapshot,
     ConflictResolver<T>? conflictResolver,
+    String? operationId,
+    String? entityKey,
+    MutationKind? mutationKind,
   }) async {
     _checkNotDisposed();
     if ((payload != null || optimisticSnapshot != null) && outbox == null) {
@@ -1053,6 +1095,13 @@ class Syncache<T> {
         'MutationOutbox is configured. Pass an outbox to the Syncache '
         'constructor — without one the data could never be persisted and '
         'the mutation would be lost on process death.',
+      );
+    }
+    if ((entityKey == null) != (mutationKind == null)) {
+      throw StateError(
+        'mutate(entityKey: ...) and mutate(mutationKind: ...) must be '
+        'provided together: an entity key without an intent kind (or vice '
+        'versa) cannot express the coalescing rules. Pass both, or neither.',
       );
     }
     final cached = await store.read(key);
@@ -1087,6 +1136,9 @@ class Syncache<T> {
       payload: payload,
       optimisticSnapshot: optimisticSnapshot,
       conflictResolver: conflictResolver,
+      operationId: operationId,
+      entityKey: entityKey,
+      mutationKind: mutationKind,
     );
     await _mutationQueue.add(pending);
     return pending.handle;
@@ -1106,10 +1158,15 @@ class Syncache<T> {
   ///     case 'updateName':
   ///       return Mutation<User>(
   ///         apply: (u) => u.copyWith(name: record.payload['name'] as String),
-  ///         send: (_) => api.updateName(
-  ///           record.payload['userId'] as int,
-  ///           record.payload['name'] as String,
-  ///         ),
+  ///         send: (ctx) async {
+  ///           final response = await api.updateName(
+  ///             record.payload['userId'] as int,
+  ///             record.payload['name'] as String,
+  ///           );
+  ///           return MutationVerdict.applied(
+  ///             User.fromJson(response),
+  ///           );
+  ///         },
   ///       );
   ///     default:
   ///       throw UnimplementedError('unknown op ${record.payload['op']}');

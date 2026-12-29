@@ -76,11 +76,11 @@ class CacheMissException extends SyncacheException {
 ///   conflictResolver: clientWins<User>(),
 ///   mutation: Mutation<User>(
 ///     apply: (user) => user.copyWith(name: 'New Name'),
-///     send: (user) async {
+///     send: (ctx) async {
 ///       final response = await api.updateUser(
-///         user.id,
-///         user,
-///         ifMatch: user.etag, // precondition: server checks its version
+///         ctx.value.id,
+///         ctx.value,
+///         ifMatch: ctx.value.etag, // precondition: server checks its version
 ///       );
 ///       if (response.statusCode == 409) {
 ///         // The body carries the server's current state — hand it to

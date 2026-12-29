@@ -100,7 +100,12 @@ Future<Mutation<User>> resolveUserRecord(PendingMutationRecord record) async {
     case 'rename':
       return Mutation<User>(
         apply: (user) => user.copyWith(name: record.payload['name'] as String),
-        send: (user) => api.renameUser(record.payload['userId'] as int, user.name),
+        send: (ctx) async => MutationVerdict.applied(
+          await api.renameUser(
+            record.payload['userId'] as int,
+            ctx.value.name,
+          ),
+        ),
       );
     default:
       throw UnimplementedError('unknown op ${record.payload['op']}');
@@ -145,7 +150,7 @@ await cache.mutate(
   key: 'user:123',
   mutation: Mutation<User>(
     apply: (user) => user.copyWith(name: 'New Name'),
-    send: (user) => api.updateUser(user),
+send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
   ),
   payload: {'op': 'rename', 'userId': 123, 'name': 'New Name'},
   optimisticSnapshot: user.toJson(),

@@ -136,7 +136,8 @@ void main() {
             key: key,
             mutation: Mutation<int>(
               apply: (current) => current + delta,
-              send: (value) async => value, // server echoes the value
+              send: (ctx) async =>
+                  MutationVerdict.applied(ctx.value), // server echoes the value
             ),
           );
         } on CacheMissException {

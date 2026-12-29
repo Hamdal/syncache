@@ -150,7 +150,7 @@ void main() {
           key: 'test-key',
           mutation: Mutation(
             apply: (v) => 'mutated-value',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         );
 
@@ -196,7 +196,7 @@ void main() {
         key: 'test-key',
         mutation: Mutation(
           apply: (v) => 'mutated',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
       );
 
@@ -228,7 +228,7 @@ void main() {
         key: 'test-key',
         mutation: Mutation(
           apply: (v) => 'mutated',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
       );
 
@@ -250,7 +250,7 @@ void main() {
         key: 'test-key',
         mutation: Mutation(
           apply: (v) => 'mutated',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
       );
 
@@ -276,9 +276,9 @@ void main() {
         key: 'test-key',
         mutation: Mutation(
           apply: (v) => 'mutated',
-          send: (v) async {
+          send: (ctx) async {
             await Future<void>.delayed(const Duration(milliseconds: 20));
-            return v;
+            return MutationVerdict.applied(ctx.value);
           },
         ),
       );
@@ -318,9 +318,9 @@ void main() {
         key: 'test-key',
         mutation: Mutation(
           apply: (v) => 'mutated',
-          send: (v) async {
+          send: (ctx) async {
             await Future<void>.delayed(const Duration(milliseconds: 20));
-            return v;
+            return MutationVerdict.applied(ctx.value);
           },
         ),
       );
@@ -643,7 +643,7 @@ void main() {
         key: 'event:456',
         mutation: Mutation(
           apply: (v) => 'updated-event',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
         invalidates: ['calendar:*'],
       );
@@ -686,7 +686,7 @@ void main() {
         key: 'event:456',
         mutation: Mutation(
           apply: (v) => 'updated-event',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
         invalidateTags: ['calendar'],
       );
@@ -728,7 +728,7 @@ void main() {
         key: 'event:456',
         mutation: Mutation(
           apply: (v) => 'updated',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
         invalidates: ['list:*'],
         invalidateTags: ['dashboard'],
@@ -1205,7 +1205,7 @@ void main() {
           key: 'data',
           mutation: Mutation(
             apply: (v) => 'mutated',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         );
 
@@ -1230,7 +1230,7 @@ void main() {
           key: 'item',
           mutation: Mutation(
             apply: (v) => 'updated',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         );
 
@@ -1255,7 +1255,7 @@ void main() {
           key: 'item',
           mutation: Mutation(
             apply: (v) => 'updated',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
           invalidates: ['list:*'],
         );
@@ -1525,7 +1525,7 @@ void main() {
           key: 'data',
           mutation: Mutation(
             apply: (v) => 'updated1',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         );
 
@@ -1533,7 +1533,7 @@ void main() {
           key: 'data',
           mutation: Mutation(
             apply: (v) => 'updated2',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         );
 
@@ -1564,7 +1564,7 @@ void main() {
           key: 'data',
           mutation: Mutation(
             apply: (v) => 'updated',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         );
 

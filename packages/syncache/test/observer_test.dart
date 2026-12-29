@@ -257,7 +257,7 @@ void main() {
           key: 'mutate-key',
           mutation: Mutation<String>(
             apply: (v) => 'mutated-$v',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         ));
 
@@ -279,7 +279,7 @@ void main() {
           key: 'sync-key',
           mutation: Mutation<String>(
             apply: (v) => 'mutated-$v',
-            send: (v) async => 'server-$v',
+            send: (ctx) async => MutationVerdict.applied('server-${ctx.value}'),
           ),
         );
 
@@ -326,7 +326,7 @@ void main() {
           key: 'store-mutate-key',
           mutation: Mutation<String>(
             apply: (v) => 'mutated-$v',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         ));
 

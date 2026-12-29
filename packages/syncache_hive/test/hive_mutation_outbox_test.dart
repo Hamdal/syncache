@@ -185,7 +185,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'v1',
-          send: (_) async => 'v1-server',
+          send: (ctx) async => const MutationVerdict.applied('v1-server'),
         ),
         payload: {'op': 'update', 'n': 1},
       );
@@ -209,7 +209,7 @@ void main() {
       final restored = await online.recoverPendingMutations(
         (r) async => Mutation<String>(
           apply: (_) => 'v${r.payload['n']}',
-          send: (_) async => 'v1-server',
+          send: (ctx) async => const MutationVerdict.applied('v1-server'),
         ),
       );
 

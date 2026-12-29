@@ -124,7 +124,7 @@ await cache.mutate(
   key: 'user:123',
   mutation: Mutation<User>(
     apply: (user) => user.copyWith(name: 'New Name'),
-    send: (user) => api.updateUser(user),
+    send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
   ),
 );
 ```
@@ -156,7 +156,7 @@ await cache.mutate(
   key: 'user:123',
   mutation: Mutation<User>(
     apply: (user) => user.copyWith(name: 'New Name'),
-    send: (user) => api.updateUser(user),
+    send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
   ),
   payload: {'op': 'rename', 'userId': 123, 'name': 'New Name'},
   optimisticSnapshot: user.copyWith(name: 'New Name').toJson(),
@@ -175,7 +175,7 @@ final restored = await cache.recoverPendingMutations((record) async {
       return Mutation<User>(
         apply: (user) =>
             user.copyWith(name: record.payload['name'] as String),
-        send: (user) => api.updateUser(user),
+        send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
       );
     default:
       throw UnimplementedError('unknown op ${record.payload['op']}');
@@ -264,6 +264,12 @@ switch (await handle.outcome) {
     // the cache holds the resolved value.
   case MutationFailure(:final error, :final retried):
     // Retries exhausted; the optimistic value remains cached.
+  case MutationRejected(:final reason):
+    // The server deterministically rejected the write (4xx-class);
+    // settled once, never retried. The optimistic value remains cached.
+  case MutationSuperseded(:final supersededById):
+    // A newer mutation with the same entityKey replaced this one
+    // (keyed coalescing); the survivor carries the newest intent.
   case MutationDiscarded():
     // Removed via clearPendingMutations / removePendingMutation / dispose.
 }
@@ -323,14 +329,14 @@ final handle = await cache.mutate(
   conflictResolver: clientWins<User>(), // per-call override
   mutation: Mutation<User>(
     apply: (user) => user.copyWith(name: 'New Name'),
-    send: (user) async {
-      final response = await api.updateUser(user);
-      if (user.name == 'CONFLICT') {
+    send: (ctx) async {
+      final response = await api.updateUser(ctx.value);
+      if (ctx.value.name == 'CONFLICT') {
         // Stand-in for `response.statusCode == 409`: hand the server's
         // current state (parsed from the body) to the resolver.
         throw SyncacheConflictException<User>(response);
       }
-      return response;
+      return MutationVerdict.applied(response);
     },
   ),
 );
@@ -342,6 +348,10 @@ switch (await handle.outcome) {
     print('Synced cleanly: $serverValue');
   case MutationFailure(:final error):
     print('Failed: $error');
+  case MutationRejected(:final reason):
+    print('Rejected by the server: $reason');
+  case MutationSuperseded():
+    print('A newer edit for this entity replaced this one');
   case MutationDiscarded():
     print('Removed before syncing');
 }

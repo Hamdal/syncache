@@ -48,7 +48,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => '$v!',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
       );
       final live = cache.pendingMutationsSnapshot.single;
@@ -65,11 +65,17 @@ void main() {
       await cache.set(key: 'k2', value: 'v2');
       await cache.mutate(
         key: 'k1',
-        mutation: Mutation<String>(apply: (v) => v, send: (v) async => v),
+        mutation: Mutation<String>(
+          apply: (v) => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
+        ),
       );
       await cache.mutate(
         key: 'k2',
-        mutation: Mutation<String>(apply: (v) => v, send: (v) async => v),
+        mutation: Mutation<String>(
+          apply: (v) => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
+        ),
       );
       final firstId = cache.pendingMutationsSnapshot.first.id;
       expect(cache.pendingMutationCount, equals(2));
@@ -124,7 +130,10 @@ void main() {
       await cache.set(key: 'k', value: 'v');
       await cache.mutate(
         key: 'k',
-        mutation: Mutation<String>(apply: (v) => v, send: (v) async => v),
+        mutation: Mutation<String>(
+          apply: (v) => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
+        ),
       );
       await tester.pumpAndSettle();
 

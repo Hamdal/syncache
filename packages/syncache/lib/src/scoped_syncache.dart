@@ -189,6 +189,10 @@ class ScopedSyncache<T> {
   }
 
   /// See [Syncache.mutate] for full documentation.
+  ///
+  /// The [entityKey] is **not** scope-prefixed: entity keys are backend
+  /// identity and coalescing is per backend entity, independent of which
+  /// cache key (and therefore scope) the optimistic value lives under.
   Future<MutationHandle<T>> mutate({
     required String key,
     required Mutation<T> mutation,
@@ -197,6 +201,9 @@ class ScopedSyncache<T> {
     Map<String, Object?>? payload,
     Object? optimisticSnapshot,
     ConflictResolver<T>? conflictResolver,
+    String? operationId,
+    String? entityKey,
+    MutationKind? mutationKind,
   }) {
     final scopedInvalidates = invalidates?.map(_scopedKey).toList();
 
@@ -208,6 +215,9 @@ class ScopedSyncache<T> {
       payload: payload,
       optimisticSnapshot: optimisticSnapshot,
       conflictResolver: conflictResolver,
+      operationId: operationId,
+      entityKey: entityKey,
+      mutationKind: mutationKind,
     );
   }
 

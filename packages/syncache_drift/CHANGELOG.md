@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `syncache` constraint will widen to the 0.7.0 core train at release
+  (locked to 0.6.0 until then). `DriftMutationOutbox` will gain the new
+  record columns (`entityKey`, `mutationKind`, `operationId`) with a
+  schema migration in the outbox-semantics release; no behavior change
+  for existing rows.
+
 ## 0.6.0
 
 ### Changed

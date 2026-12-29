@@ -33,8 +33,10 @@ void main() {
               created++;
               return Syncache<int>(store: store, outbox: outbox);
             },
-            resolveRecord: (record) async =>
-                Mutation<int>(apply: (v) => v, send: (v) async => v),
+            resolveRecord: (record) async => Mutation<int>(
+              apply: (v) => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
+            ),
           ),
         ],
       );
@@ -83,9 +85,9 @@ void main() {
             ),
             resolveRecord: (record) async => Mutation<int>(
               apply: (v) => v,
-              send: (v) async {
-                sent.add(v);
-                return v + 1;
+              send: (ctx) async {
+                sent.add(ctx.value);
+                return MutationVerdict.applied(ctx.value + 1);
               },
             ),
           ),
@@ -130,8 +132,10 @@ void main() {
           SyncacheBackgroundCacheRegistration<int>(
             createCache: () async =>
                 Syncache<int>(store: store, outbox: outbox),
-            resolveRecord: (record) async =>
-                Mutation<int>(apply: (v) => v, send: (v) async => v),
+            resolveRecord: (record) async => Mutation<int>(
+              apply: (v) => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
+            ),
           ),
         ],
       );
@@ -262,7 +266,8 @@ void main() {
             ),
             resolveRecord: (record) async => Mutation<int>(
               apply: (v) => v,
-              send: (v) => _neverCompletes().future,
+              send: (ctx) =>
+                  _neverCompletes().future.then(MutationVerdict.applied),
             ),
           ),
         ],
@@ -307,8 +312,10 @@ void main() {
               outbox: outbox,
               network: FakeNetwork(online: false),
             ),
-            resolveRecord: (record) async =>
-                Mutation<int>(apply: (v) => v, send: (v) async => v),
+            resolveRecord: (record) async => Mutation<int>(
+              apply: (v) => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
+            ),
           ),
         ],
       );
@@ -355,8 +362,10 @@ void main() {
             SyncacheBackgroundCacheRegistration<int>(
               createCache: () async =>
                   Syncache<int>(store: store, outbox: MemoryMutationOutbox()),
-              resolveRecord: (record) async =>
-                  Mutation<int>(apply: (v) => v, send: (v) async => v),
+              resolveRecord: (record) async => Mutation<int>(
+                apply: (v) => v,
+                send: (ctx) async => MutationVerdict.applied(ctx.value),
+              ),
             ),
           ],
         );
@@ -421,9 +430,9 @@ void main() {
             ),
             resolveRecord: (record) async => Mutation<int>(
               apply: (v) => v,
-              send: (v) async {
-                sentInts.add(v);
-                return v;
+              send: (ctx) async {
+                sentInts.add(ctx.value);
+                return MutationVerdict.applied(ctx.value);
               },
             ),
           ),
@@ -435,9 +444,9 @@ void main() {
             ),
             resolveRecord: (record) async => Mutation<String>(
               apply: (v) => v,
-              send: (v) async {
-                sentStrings.add(v);
-                return v;
+              send: (ctx) async {
+                sentStrings.add(ctx.value);
+                return MutationVerdict.applied(ctx.value);
               },
             ),
           ),
@@ -461,8 +470,10 @@ void main() {
           SyncacheBackgroundCacheRegistration<int>(
             createCache: () async =>
                 throw StateError('persistence failed to open'),
-            resolveRecord: (record) async =>
-                Mutation<int>(apply: (v) => v, send: (v) async => v),
+            resolveRecord: (record) async => Mutation<int>(
+              apply: (v) => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
+            ),
           ),
           SyncacheBackgroundCacheRegistration<String>(
             createCache: () async {
@@ -472,8 +483,10 @@ void main() {
                 outbox: MemoryMutationOutbox(),
               );
             },
-            resolveRecord: (record) async =>
-                Mutation<String>(apply: (v) => v, send: (v) async => v),
+            resolveRecord: (record) async => Mutation<String>(
+              apply: (v) => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
+            ),
           ),
         ],
       );

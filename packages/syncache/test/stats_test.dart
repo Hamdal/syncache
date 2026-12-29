@@ -130,7 +130,7 @@ void main() {
         key: 'm',
         mutation: Mutation<String>(
           apply: (v) => '$v!',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
       );
 

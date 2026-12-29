@@ -122,7 +122,8 @@ Future<Mutation<Note>> resolveNoteRecord(PendingMutationRecord record) async {
       return Mutation<Note>(
         apply: (note) =>
             note.copyWith(title: record.payload['title'] as String),
-        send: NoteApi.rename,
+        send: (ctx) async =>
+            MutationVerdict.applied(await NoteApi.rename(ctx.value)),
       );
     default:
       throw UnimplementedError('unknown op ${record.payload['op']}');
@@ -266,7 +267,8 @@ class _BackgroundFlushDemoState extends State<BackgroundFlushDemo> {
       key: _noteKey,
       mutation: Mutation<Note>(
         apply: (note) => note.copyWith(title: newTitle),
-        send: NoteApi.rename,
+        send: (ctx) async =>
+            MutationVerdict.applied(await NoteApi.rename(ctx.value)),
       ),
       // The payload is what the background isolate's resolveNoteRecord
       // reads; the snapshot is what it sends. Both must be JSON-safe.

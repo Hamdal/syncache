@@ -141,9 +141,9 @@ class _ScopedDemoScreenState extends State<ScopedDemoScreen> {
           );
           return current.addTodo(newTodo);
         },
-        send: (optimistic) async {
+        send: (ctx) async {
           await Future.delayed(const Duration(milliseconds: 300));
-          return optimistic;
+          return MutationVerdict.applied(ctx.value);
         },
       ),
     );

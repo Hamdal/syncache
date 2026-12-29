@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `syncache` constraint will widen to the 0.7.0 core train at release
+  (locked to 0.6.0 until then). This package drives
+  `processPendingMutations()` and constructs no `Mutation`s, so the M7
+  core changes require no code changes here.
+
 ## 0.1.0
 
 - Initial release.
