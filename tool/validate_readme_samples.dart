@@ -163,7 +163,7 @@ void _writeScratchPackage(Directory scratch, String repoRoot) {
 name: readme_samples
 publish_to: none
 environment:
-  sdk: ^3.0.0
+  sdk: ^3.13.0
 dependencies:
   flutter:
     sdk: flutter
@@ -243,7 +243,7 @@ class Analytics {
 const String _corePreamble = '''
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_flutter/syncache_flutter.dart';
 import 'package:syncache_hive/syncache_hive.dart';
@@ -274,7 +274,7 @@ Future<Mutation<User>> resolvePending(PendingMutationRecord record) async {
 ''';
 
 const String _flutterPreamble = '''
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_flutter/syncache_flutter.dart';
 
@@ -339,7 +339,7 @@ var key = 'user:1';
 
 const String _workmanagerPreamble = '''
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_workmanager/syncache_workmanager.dart';
 import 'package:workmanager/workmanager.dart';

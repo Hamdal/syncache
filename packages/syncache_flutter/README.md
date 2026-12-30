@@ -259,10 +259,22 @@ listenable.dispose();
 
 ## Requirements
 
-- Dart SDK: ^3.0.0
-- Flutter: >=3.10.0
+- Dart SDK: ^3.13.0
+- Flutter: >=3.47.0
 - syncache: ^0.6.0
 - connectivity_plus: ^7.0.0
+- material_ui: ^1.14.0
+
+### Material UI
+
+This package's Material widgets (e.g. `SyncacheInspectorScreen`) are built
+on [`package:material_ui`](https://pub.dev/packages/material_ui) — the
+framework's extracted Material library, which ships class hierarchies
+separate from the deprecated `package:flutter/material.dart` entrypoint.
+Your app must root its widget tree in material_ui's `MaterialApp`. Apps
+still rooted in the SDK entrypoint should migrate, or bridge a mixed tree
+with `MaterialUiCompatibilityBridge` via `MaterialApp.builder` while doing
+so (see the official material_ui migration guide).
 
 ## License
 

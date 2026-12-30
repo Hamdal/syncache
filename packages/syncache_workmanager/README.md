@@ -267,11 +267,11 @@ No native setup required — Android's WorkManager works out of the box.
 
 - **15-minute minimum** periodic frequency; tighter values are clamped.
 - Aggressive vendors (Xiaomi, Huawei, …) kill scheduled work via battery optimizers — direct users to whitelist the app for reliable flushes.
-- If a flush must survive long-running uploads, pass a `foregroundServiceConfig` when registering (Android 14+ requires declaring the service type — the plugin already declares `dataSync` for you; Android 13+ needs `POST_NOTIFICATIONS` for the notification to be visible).
+- If a flush must survive long-running uploads, call `Workmanager()` directly with `foregroundServiceConfig` instead of the Syncache wrappers (the wrappers do not forward it) (Android 14+ requires declaring the service type — the plugin already declares `dataSync` for you; Android 13+ needs `POST_NOTIFICATIONS` for the notification to be visible).
 
 ### iOS
 
-Minimum deployment target **iOS 14**. Two options, pick one:
+Two options, pick one. (workmanager_apple itself needs iOS 14; current Flutter 3.47+ already sets your real floor at iOS 15.)
 
 **Option A — Background Fetch (simplest, ~once per day):** add `fetch` to `UIBackgroundModes` in Info.plist and rely on the automatic periodic fetch. Scheduling is entirely iOS's call — typically once per day, based on the user's usage pattern. Fine as a slow safety net; do not rely on it for timely flushes.
 
@@ -282,7 +282,7 @@ Minimum deployment target **iOS 14**. Two options, pick one:
 </array>
 ```
 
-**Option C — Periodic task via BGTaskScheduler (recommended):** add `fetch` to `UIBackgroundModes`, and list the flush task's `uniqueName` under `BGTaskSchedulerPermittedIdentifiers` — on iOS the uniqueName **is** the BGTaskScheduler identifier, and it must match exactly or the task fails with `BGTaskSchedulerErrorDomain Code 3`:
+**Option B — Periodic task via BGTaskScheduler (recommended):** add `fetch` to `UIBackgroundModes`, and list the flush task's `uniqueName` under `BGTaskSchedulerPermittedIdentifiers` — on iOS the uniqueName **is** the BGTaskScheduler identifier, and it must match exactly or the task fails with `BGTaskSchedulerErrorDomain Code 3`:
 
 ```xml
 <key>UIBackgroundModes</key>
