@@ -6,8 +6,8 @@ Flutter integration for [Syncache](https://pub.dev/packages/syncache) - lifecycl
 
 ```yaml
 dependencies:
-  syncache: ^0.6.0
-  syncache_flutter: ^0.6.0
+  syncache: ^0.7.0
+  syncache_flutter: ^0.7.0
 ```
 
 ## Quick Start
@@ -261,7 +261,7 @@ listenable.dispose();
 
 - Dart SDK: ^3.13.0
 - Flutter: >=3.47.0
-- syncache: ^0.6.0
+- syncache: ^0.7.0
 - connectivity_plus: ^7.0.0
 - material_ui: ^1.14.0
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 ### Added
 
@@ -24,8 +24,9 @@
   `(seq, queued_at, id)` — the core `MutationOutbox.loadAll` contract —
   instead of `seq` alone. No behavior change for records enqueued through
   `Syncache.mutate` (monotonic seqs).
-- `syncache` constraint will widen to the 0.7.0 core train at release
-  (locked to 0.6.0 until then).
+- `syncache` dependency constraint bumped to `^0.7.0` — released in
+  lockstep with the core package (shared `MutationOutbox`
+  interfaces).
 
 ## 0.6.0
 

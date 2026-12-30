@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 ### Changed
 
-- `syncache` constraint will widen to the 0.7.0 core train at release
-  (locked to 0.6.0 until then). This package drives
+- `syncache` dependency constraint widened to `^0.7.0`, and the SDK
+  floors raised to their honest values (`sdk: ^3.5.0`,
+  `flutter: ">=3.38.0"` — what the `workmanager` dependency has
+  required all along). This package drives
   `processPendingMutations()` and constructs no `Mutation`s, so the M7
   core changes require no code changes here.
 
