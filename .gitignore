@@ -34,4 +34,6 @@ coverage/
 Thumbs.db
 
 # Local engineering docs (milestones, decision records) — kept out of the public repo
-docs/
+docs
+notes
+private/
