@@ -8,7 +8,7 @@
 ///
 /// Flutter integration lives in `syncache_flutter`; persistent backends in
 /// `syncache_hive` and `syncache_drift`.
-library syncache;
+library;
 
 export 'src/cache_result.dart' show CacheResult, CacheResultMeta;
 export 'src/cancellation.dart' show CancellationToken, CancelledException;

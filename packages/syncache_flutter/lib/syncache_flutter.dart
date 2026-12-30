@@ -67,7 +67,7 @@
 ///   child: MyApp(),
 /// )
 /// ```
-library syncache_flutter;
+library;
 
 export 'src/cache_builder.dart' show CacheBuilder;
 export 'src/cache_consumer.dart' show CacheConsumer;

@@ -1,11 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_flutter/syncache_flutter.dart';
 
 void main() {
-  testWidgets('PaginatedCacheBuilder renders state and forwards loadMore',
-      (tester) async {
+  testWidgets('PaginatedCacheBuilder renders state and forwards loadMore', (
+    tester,
+  ) async {
     var callCount = 0;
     Future<PageResult<String>> fetchPage(Object? pageKey) async {
       callCount++;
@@ -70,8 +71,9 @@ void main() {
     expect(capturedStates.last.items, ['a', 'b', 'c']);
   });
 
-  testWidgets('PaginatedCacheBuilder rebuilds on external window mutations',
-      (tester) async {
+  testWidgets('PaginatedCacheBuilder rebuilds on external window mutations', (
+    tester,
+  ) async {
     Future<PageResult<String>> fetchPage(Object? pageKey) async =>
         const PageResult<String>(['a'], nextPageKey: null);
 
@@ -109,8 +111,9 @@ void main() {
     expect(find.text('items: a,b'), findsOneWidget);
   });
 
-  testWidgets('resubscribes when the paginated instance changes',
-      (tester) async {
+  testWidgets('resubscribes when the paginated instance changes', (
+    tester,
+  ) async {
     Future<PageResult<String>> fetchPage(Object? pageKey) async =>
         PageResult<String>(['${pageKey ?? 'first'}'], nextPageKey: null);
 

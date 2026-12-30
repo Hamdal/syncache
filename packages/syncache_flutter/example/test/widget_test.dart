@@ -4,7 +4,7 @@
 // template this file once held), so the test verifies that the app builds
 // and renders its demo home page.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:syncache_flutter_example/main.dart';

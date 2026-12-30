@@ -78,7 +78,7 @@ class CacheBuilder<T> extends StatefulWidget {
   /// keeps rebuilding. [ConnectionState.done] only occurs after the widget
   /// is disposed (or the underlying cache is disposed).
   final Widget Function(BuildContext context, AsyncSnapshot<T> snapshot)
-      builder;
+  builder;
 
   /// Optional cache instance.
   ///

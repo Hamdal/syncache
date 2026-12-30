@@ -16,10 +16,7 @@ class FakeSyncacheRequest extends Fake implements SyncacheRequest {}
 
 /// Wraps a widget with necessary ancestors for testing.
 Widget testableWidget(Widget child) {
-  return Directionality(
-    textDirection: TextDirection.ltr,
-    child: child,
-  );
+  return Directionality(textDirection: TextDirection.ltr, child: child);
 }
 
 void main() {
@@ -161,10 +158,7 @@ void main() {
     testWidgets('works with empty configs list', (tester) async {
       await tester.pumpWidget(
         testableWidget(
-          const MultiSyncacheScope(
-            configs: [],
-            child: Text('child'),
-          ),
+          const MultiSyncacheScope(configs: [], child: Text('child')),
         ),
       );
 
@@ -177,9 +171,7 @@ void main() {
       await tester.pumpWidget(
         testableWidget(
           MultiSyncacheScope(
-            configs: [
-              SyncacheScopeConfig<String>(stringCache),
-            ],
+            configs: [SyncacheScopeConfig<String>(stringCache)],
             child: Builder(
               builder: (context) {
                 retrievedCache = SyncacheScope.of<String>(context);
@@ -193,8 +185,9 @@ void main() {
       expect(retrievedCache, stringCache);
     });
 
-    testWidgets('nesting order is correct (last config closest to child)',
-        (tester) async {
+    testWidgets('nesting order is correct (last config closest to child)', (
+      tester,
+    ) async {
       // The build order should be: String wraps Int wraps Bool wraps child
       // So Bool should be the innermost scope
 
@@ -237,9 +230,7 @@ void main() {
       await tester.pumpWidget(
         testableWidget(
           MultiSyncacheScope(
-            configs: [
-              SyncacheScopeConfig<String>(stringCache),
-            ],
+            configs: [SyncacheScopeConfig<String>(stringCache)],
             child: Builder(
               builder: (context) {
                 observer = SyncacheScope.observerOf<String>(context);
@@ -253,24 +244,21 @@ void main() {
       expect(observer?.isAttached, true);
 
       // Remove from tree
-      await tester.pumpWidget(
-        testableWidget(const SizedBox()),
-      );
+      await tester.pumpWidget(testableWidget(const SizedBox()));
 
       expect(observer?.isAttached, false);
     });
 
-    testWidgets('works without network (observers still created)',
-        (tester) async {
+    testWidgets('works without network (observers still created)', (
+      tester,
+    ) async {
       SyncacheLifecycleObserver<String>? observer;
 
       await tester.pumpWidget(
         testableWidget(
           MultiSyncacheScope(
             network: null,
-            configs: [
-              SyncacheScopeConfig<String>(stringCache),
-            ],
+            configs: [SyncacheScopeConfig<String>(stringCache)],
             child: Builder(
               builder: (context) {
                 observer = SyncacheScope.observerOf<String>(context);
@@ -285,16 +273,15 @@ void main() {
       expect(observer?.isAttached, true);
     });
 
-    testWidgets('uses default lifecycleConfig when not specified',
-        (tester) async {
+    testWidgets('uses default lifecycleConfig when not specified', (
+      tester,
+    ) async {
       SyncacheLifecycleObserver<String>? observer;
 
       await tester.pumpWidget(
         testableWidget(
           MultiSyncacheScope(
-            configs: [
-              SyncacheScopeConfig<String>(stringCache),
-            ],
+            configs: [SyncacheScopeConfig<String>(stringCache)],
             child: Builder(
               builder: (context) {
                 observer = SyncacheScope.observerOf<String>(context);
@@ -308,8 +295,9 @@ void main() {
       expect(observer?.config, LifecycleConfig.defaults);
     });
 
-    testWidgets('can be nested within other MultiSyncacheScope',
-        (tester) async {
+    testWidgets('can be nested within other MultiSyncacheScope', (
+      tester,
+    ) async {
       final outerCache = MockSyncache<double>();
       final outerStore = MockStore<double>();
       when(() => outerCache.store).thenReturn(outerStore);
@@ -320,13 +308,9 @@ void main() {
       await tester.pumpWidget(
         testableWidget(
           MultiSyncacheScope(
-            configs: [
-              SyncacheScopeConfig<double>(outerCache),
-            ],
+            configs: [SyncacheScopeConfig<double>(outerCache)],
             child: MultiSyncacheScope(
-              configs: [
-                SyncacheScopeConfig<String>(stringCache),
-              ],
+              configs: [SyncacheScopeConfig<String>(stringCache)],
               child: Builder(
                 builder: (context) {
                   innerStringCache = SyncacheScope.of<String>(context);
@@ -351,9 +335,7 @@ void main() {
         child: SizedBox(),
       );
 
-      await tester.pumpWidget(
-        testableWidget(scope),
-      );
+      await tester.pumpWidget(testableWidget(scope));
 
       expect(find.byType(SizedBox), findsOneWidget);
     });

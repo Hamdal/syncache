@@ -264,10 +264,7 @@ void main() {
 
       listenable.dispose();
 
-      expect(
-        () => listenable.resubscribe(),
-        throwsA(isA<StateError>()),
-      );
+      expect(() => listenable.resubscribe(), throwsA(isA<StateError>()));
     });
 
     test('refresh calls cache.get with refresh policy', () async {

@@ -39,7 +39,7 @@ A **durable outbox is mandatory** for this package to be useful: `MemoryMutation
 ## Quick start
 
 ```dart
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_hive/syncache_hive.dart';

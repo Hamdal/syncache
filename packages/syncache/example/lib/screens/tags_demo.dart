@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 
 /// A simple product for demonstrating tag-based invalidation.
@@ -202,18 +202,18 @@ class _TagsDemoScreenState extends State<TagsDemoScreen> {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.primaryContainer,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .primaryContainer,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Text(
                             '${_products.length} cached',
                             style: Theme.of(context).textTheme.labelSmall
                                 ?.copyWith(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onPrimaryContainer,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onPrimaryContainer,
                                 ),
                           ),
                         ),
@@ -385,9 +385,8 @@ class _TagsDemoScreenState extends State<TagsDemoScreen> {
       return Center(
         child: Text(
           'Load products to see tag-based invalidation',
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
+          style: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
       );
     }
@@ -425,9 +424,8 @@ class _TagsDemoScreenState extends State<TagsDemoScreen> {
                 ),
                 child: Text(
                   product.category,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.labelSmall?.copyWith(color: categoryColor),
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: categoryColor),
                 ),
               ),
               if (product.price > 100) ...[
@@ -443,9 +441,8 @@ class _TagsDemoScreenState extends State<TagsDemoScreen> {
                   ),
                   child: Text(
                     'expensive',
-                    style: Theme.of(
-                      context,
-                    ).textTheme.labelSmall?.copyWith(color: Colors.red),
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: Colors.red),
                   ),
                 ),
               ],
@@ -453,9 +450,8 @@ class _TagsDemoScreenState extends State<TagsDemoScreen> {
           ),
           trailing: Text(
             '\$${product.price.toStringAsFixed(0)}',
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.bold),
           ),
         );
       },

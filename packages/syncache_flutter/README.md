@@ -17,7 +17,7 @@ dependencies:
 Wrap your app (or a subtree) with `SyncacheScope` to provide cache instances to descendants:
 
 ```dart
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_flutter/syncache_flutter.dart';
 
@@ -63,7 +63,7 @@ Future<void> main() async {
 Use `CacheBuilder` to reactively display cached data:
 
 ```dart
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_flutter/syncache_flutter.dart';
 

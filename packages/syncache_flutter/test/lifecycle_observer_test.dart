@@ -162,9 +162,7 @@ void main() {
     });
 
     testWidgets('registers and unregisters watchers', (tester) async {
-      final observer = SyncacheLifecycleObserver<String>(
-        cache: mockCache,
-      );
+      final observer = SyncacheLifecycleObserver<String>(cache: mockCache);
 
       expect(observer.watcherCount, 0);
 
@@ -194,11 +192,10 @@ void main() {
       expect(observer.watcherCount, 0);
     });
 
-    testWidgets('copyWatchers returns a copy of active watchers',
-        (tester) async {
-      final observer = SyncacheLifecycleObserver<String>(
-        cache: mockCache,
-      );
+    testWidgets('copyWatchers returns a copy of active watchers', (
+      tester,
+    ) async {
+      final observer = SyncacheLifecycleObserver<String>(cache: mockCache);
 
       final reg1 = WatcherRegistration<String>(
         key: 'key-1',
@@ -223,11 +220,10 @@ void main() {
       expect(observer.watcherCount, 2);
     });
 
-    testWidgets('restoreWatchers adds watchers from another set',
-        (tester) async {
-      final observer = SyncacheLifecycleObserver<String>(
-        cache: mockCache,
-      );
+    testWidgets('restoreWatchers adds watchers from another set', (
+      tester,
+    ) async {
+      final observer = SyncacheLifecycleObserver<String>(cache: mockCache);
 
       final watchers = {
         WatcherRegistration<String>(
@@ -245,8 +241,9 @@ void main() {
       expect(observer.watcherCount, 2);
     });
 
-    testWidgets('refetches on connectivity restored when enabled',
-        (tester) async {
+    testWidgets('refetches on connectivity restored when enabled', (
+      tester,
+    ) async {
       when(
         () => mockCache.get(
           key: any(named: 'key'),
@@ -286,8 +283,9 @@ void main() {
       observer.detach();
     });
 
-    testWidgets('does not refetch on connectivity when disabled',
-        (tester) async {
+    testWidgets('does not refetch on connectivity when disabled', (
+      tester,
+    ) async {
       final observer = SyncacheLifecycleObserver<String>(
         cache: mockCache,
         network: mockNetwork,
@@ -322,8 +320,9 @@ void main() {
       observer.detach();
     });
 
-    testWidgets('does not refetch when connectivity goes offline',
-        (tester) async {
+    testWidgets('does not refetch when connectivity goes offline', (
+      tester,
+    ) async {
       when(
         () => mockCache.get(
           key: any(named: 'key'),
@@ -407,8 +406,9 @@ void main() {
       observer.detach();
     });
 
-    testWidgets('silently ignores errors when onRefetchError is not provided',
-        (tester) async {
+    testWidgets('silently ignores errors when onRefetchError is not provided', (
+      tester,
+    ) async {
       when(
         () => mockCache.get(
           key: any(named: 'key'),
@@ -520,51 +520,53 @@ void main() {
     });
 
     testWidgets(
-        'does not refetch on resume if paused duration is less than minimum',
-        (tester) async {
-      when(
-        () => mockCache.get(
-          key: any(named: 'key'),
-          fetch: any(named: 'fetch'),
-          policy: any(named: 'policy'),
-          ttl: any(named: 'ttl'),
-        ),
-      ).thenAnswer((_) async => 'value');
+      'does not refetch on resume if paused duration is less than minimum',
+      (tester) async {
+        when(
+          () => mockCache.get(
+            key: any(named: 'key'),
+            fetch: any(named: 'fetch'),
+            policy: any(named: 'policy'),
+            ttl: any(named: 'ttl'),
+          ),
+        ).thenAnswer((_) async => 'value');
 
-      final observer = SyncacheLifecycleObserver<String>(
-        cache: mockCache,
-        config: const LifecycleConfig(
-          refetchOnResume: true,
-          refetchOnResumeMinDuration: Duration(minutes: 5),
-        ),
-      );
+        final observer = SyncacheLifecycleObserver<String>(
+          cache: mockCache,
+          config: const LifecycleConfig(
+            refetchOnResume: true,
+            refetchOnResumeMinDuration: Duration(minutes: 5),
+          ),
+        );
 
-      observer.attach();
-      observer.registerWatcher(
-        WatcherRegistration<String>(
-          key: 'test-key',
-          fetch: (req) async => 'value',
-        ),
-      );
+        observer.attach();
+        observer.registerWatcher(
+          WatcherRegistration<String>(
+            key: 'test-key',
+            fetch: (req) async => 'value',
+          ),
+        );
 
-      // Pause and immediately resume (less than 5 minutes)
-      observer.didChangeAppLifecycleState(AppLifecycleState.paused);
-      observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        // Pause and immediately resume (less than 5 minutes)
+        observer.didChangeAppLifecycleState(AppLifecycleState.paused);
+        observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
 
-      verifyNever(
-        () => mockCache.get(
-          key: any(named: 'key'),
-          fetch: any(named: 'fetch'),
-          policy: any(named: 'policy'),
-          ttl: any(named: 'ttl'),
-        ),
-      );
+        verifyNever(
+          () => mockCache.get(
+            key: any(named: 'key'),
+            fetch: any(named: 'fetch'),
+            policy: any(named: 'policy'),
+            ttl: any(named: 'ttl'),
+          ),
+        );
 
-      observer.detach();
-    });
+        observer.detach();
+      },
+    );
 
-    testWidgets('does not refetch on resume when refetchOnResume is disabled',
-        (tester) async {
+    testWidgets('does not refetch on resume when refetchOnResume is disabled', (
+      tester,
+    ) async {
       final observer = SyncacheLifecycleObserver<String>(
         cache: mockCache,
         config: const LifecycleConfig(refetchOnResume: false),
@@ -635,11 +637,10 @@ void main() {
       observer.detach();
     });
 
-    testWidgets('hidden and detached states are handled gracefully',
-        (tester) async {
-      final observer = SyncacheLifecycleObserver<String>(
-        cache: mockCache,
-      );
+    testWidgets('hidden and detached states are handled gracefully', (
+      tester,
+    ) async {
+      final observer = SyncacheLifecycleObserver<String>(cache: mockCache);
 
       observer.attach();
 

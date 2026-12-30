@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'screens/cache_meta_demo.dart';
 import 'screens/cancellation_demo.dart';
@@ -240,8 +240,7 @@ class _HomePageState extends State<HomePage> {
           _DemoCard(
             icon: Icons.info,
             title: 'Cache Metadata',
-            description:
-                'Access staleness, age, and version via getWithMeta/watchWithMeta.',
+            description: 'Access staleness, age, and version via getWithMeta/watchWithMeta.',
             onTap: () {
               Navigator.push(
                 context,
@@ -312,8 +311,7 @@ class _HomePageState extends State<HomePage> {
           _DemoCard(
             icon: Icons.list,
             title: 'List Operations',
-            description:
-                'Type-safe list mutations: append, prepend, updateWhere, removeWhere.',
+            description: 'Type-safe list mutations: append, prepend, updateWhere, removeWhere.',
             onTap: () {
               Navigator.push(
                 context,

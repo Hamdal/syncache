@@ -93,8 +93,9 @@ void main() {
       );
     });
 
-    testWidgets('observerOf returns observer when scope exists',
-        (tester) async {
+    testWidgets('observerOf returns observer when scope exists', (
+      tester,
+    ) async {
       SyncacheLifecycleObserver<String>? observer;
 
       await tester.pumpWidget(

@@ -167,6 +167,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  material_ui: ^1.14.0
   syncache:
     path: $repoRoot/packages/syncache
   syncache_flutter:

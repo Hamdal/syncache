@@ -120,29 +120,24 @@ class SyncacheValueListenable<T> extends ValueNotifier<AsyncSnapshot<T>> {
     value = value.inState(ConnectionState.waiting);
 
     _subscription = cache
-        .watch(
-      key: key,
-      fetch: fetch,
-      policy: policy,
-      ttl: ttl,
-    )
+        .watch(key: key, fetch: fetch, policy: policy, ttl: ttl)
         .listen(
-      (data) {
-        if (!_isDisposed) {
-          value = AsyncSnapshot<T>.withData(ConnectionState.active, data);
-        }
-      },
-      onError: (Object e, StackTrace st) {
-        if (!_isDisposed) {
-          value = AsyncSnapshot<T>.withError(ConnectionState.active, e, st);
-        }
-      },
-      onDone: () {
-        if (!_isDisposed) {
-          value = value.inState(ConnectionState.done);
-        }
-      },
-    );
+          (data) {
+            if (!_isDisposed) {
+              value = AsyncSnapshot<T>.withData(ConnectionState.active, data);
+            }
+          },
+          onError: (Object e, StackTrace st) {
+            if (!_isDisposed) {
+              value = AsyncSnapshot<T>.withError(ConnectionState.active, e, st);
+            }
+          },
+          onDone: () {
+            if (!_isDisposed) {
+              value = value.inState(ConnectionState.done);
+            }
+          },
+        );
   }
 
   /// Re-subscribes to the cache stream.
@@ -167,12 +162,7 @@ class SyncacheValueListenable<T> extends ValueNotifier<AsyncSnapshot<T>> {
   Future<void> refresh() async {
     if (_isDisposed) return;
     try {
-      await cache.get(
-        key: key,
-        fetch: fetch,
-        policy: Policy.refresh,
-        ttl: ttl,
-      );
+      await cache.get(key: key, fetch: fetch, policy: Policy.refresh, ttl: ttl);
     } catch (_) {
       // Error will be emitted through the stream
     }

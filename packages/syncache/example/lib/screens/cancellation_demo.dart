@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 
 import '../models/user.dart';
@@ -207,9 +207,9 @@ class _CancellationDemoScreenState extends State<CancellationDemoScreen> {
                               ?.copyWith(
                                 color: _currentToken?.isCancelled == false
                                     ? Colors.green
-                                    : Theme.of(
-                                        context,
-                                      ).colorScheme.onSurfaceVariant,
+                                    : Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
                               ),
                         ),
                       ),
@@ -373,9 +373,8 @@ class _CancellationDemoScreenState extends State<CancellationDemoScreen> {
       return Center(
         child: Text(
           'Start a request to load user data',
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
+          style: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
       );
     }

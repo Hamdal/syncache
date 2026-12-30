@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_flutter/syncache_flutter.dart';
@@ -41,8 +41,9 @@ void main() {
       expect(find.text('Pending mutations (0)'), findsOneWidget);
     });
 
-    testWidgets('renders pending mutations from the live queue',
-        (tester) async {
+    testWidgets('renders pending mutations from the live queue', (
+      tester,
+    ) async {
       await cache.set(key: 'k', value: 'v');
       await cache.mutate(
         key: 'k',
@@ -113,8 +114,9 @@ void main() {
       expect(find.text('Entries (0)'), findsOneWidget);
     });
 
-    testWidgets('retry-all button is enabled only with pending mutations',
-        (tester) async {
+    testWidgets('retry-all button is enabled only with pending mutations', (
+      tester,
+    ) async {
       await pumpScreen(tester);
       await tester.pumpAndSettle();
 

@@ -16,10 +16,7 @@ class FakeSyncacheRequest extends Fake implements SyncacheRequest {}
 
 /// Wraps a widget with necessary ancestors for testing.
 Widget testableWidget(Widget child) {
-  return Directionality(
-    textDirection: TextDirection.ltr,
-    child: child,
-  );
+  return Directionality(textDirection: TextDirection.ltr, child: child);
 }
 
 void main() {
@@ -387,8 +384,9 @@ void main() {
       expect(observer!.watcherCount, 1);
     });
 
-    testWidgets('unregisters from lifecycle observer on dispose',
-        (tester) async {
+    testWidgets('unregisters from lifecycle observer on dispose', (
+      tester,
+    ) async {
       SyncacheLifecycleObserver<String>? observer;
 
       await tester.pumpWidget(
@@ -413,17 +411,15 @@ void main() {
 
       // Remove the CacheBuilder
       await tester.pumpWidget(
-        SyncacheScope<String>(
-          cache: mockCache,
-          child: const SizedBox(),
-        ),
+        SyncacheScope<String>(cache: mockCache, child: const SizedBox()),
       );
 
       expect(observer!.watcherCount, 0);
     });
 
-    testWidgets('survives cache invalidation without done state',
-        (tester) async {
+    testWidgets('survives cache invalidation without done state', (
+      tester,
+    ) async {
       // Real cache so that invalidate() actually drives the refetch.
       final store = MemoryStore<String>();
       final cache = Syncache<String>(store: store);

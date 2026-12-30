@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 
 import '../models/user.dart';
@@ -226,9 +226,9 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
                           'The server rejected this write: $_lastRejection\n'
                           'Kept on this device; not sent again.',
                           style: TextStyle(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.onErrorContainer,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onErrorContainer,
                           ),
                         ),
                       ),
@@ -359,14 +359,11 @@ class _DemoObserver extends SyncacheObserver {
   final void Function(String key, Object? reason)? _onRejected;
 
   _DemoObserver({
-    required void Function(Object error) onOutboxError,
-    required void Function(PendingMutationRecord record, Object error)
-    onOutboxReplayFailed,
+    required this._onOutboxError,
+    required this._onOutboxReplayFailed,
     void Function(String key, String supersededById)? onMutationSuperseded,
     void Function(String key, Object? reason)? onMutationRejected,
-  }) : _onOutboxError = onOutboxError,
-       _onOutboxReplayFailed = onOutboxReplayFailed,
-       _onSuperseded = onMutationSuperseded,
+  }) : _onSuperseded = onMutationSuperseded,
        _onRejected = onMutationRejected;
 
   @override

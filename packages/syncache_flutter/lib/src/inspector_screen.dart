@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 
 /// A ready-made debug page that visualizes a [Syncache]'s live state.
@@ -319,10 +319,7 @@ class _SyncacheInspectorScreenState<T>
                 const SizedBox(height: 8),
                 SelectableText(
                   snapshot.data!,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 11,
-                  ),
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
                 ),
               ],
             );
@@ -348,9 +345,8 @@ class _SyncacheInspectorScreenState<T>
         await widget.cache.clear();
         if (mounted) {
           setState(() => _revision++);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Cache cleared')),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('Cache cleared')));
         }
       },
     );

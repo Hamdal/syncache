@@ -83,7 +83,7 @@ class SyncacheScope<T> extends StatefulWidget {
   ///
   /// See [Syncache.recoverPendingMutations] for the resolver contract.
   final Future<Mutation<T>> Function(PendingMutationRecord record)?
-      resolvePendingMutation;
+  resolvePendingMutation;
 
   /// Called after outbox recovery completes with the number of mutations
   /// re-enqueued. Only invoked when [resolvePendingMutation] is provided.
@@ -172,22 +172,25 @@ class _SyncacheScopeState<T> extends State<SyncacheScope<T>> {
   void _recoverPendingMutations() {
     final resolver = widget.resolvePendingMutation;
     if (resolver == null) return;
-    widget.cache.recoverPendingMutations(resolver).then((recovered) {
-      widget.onRecovered?.call(recovered);
-    }).catchError((Object error, StackTrace stackTrace) {
-      // Top-level recovery failures (e.g. the outbox backend is broken)
-      // are surfaced through Flutter's error reporting; per-record
-      // failures were already reported to observers.
-      FlutterError.reportError(
-        FlutterErrorDetails(
-          exception: error,
-          stack: stackTrace,
-          library: 'syncache_flutter',
-          context: ErrorDescription('while recovering pending mutations'),
-        ),
-      );
-      widget.onRecovered?.call(0);
-    });
+    widget.cache
+        .recoverPendingMutations(resolver)
+        .then((recovered) {
+          widget.onRecovered?.call(recovered);
+        })
+        .catchError((Object error, StackTrace stackTrace) {
+          // Top-level recovery failures (e.g. the outbox backend is broken)
+          // are surfaced through Flutter's error reporting; per-record
+          // failures were already reported to observers.
+          FlutterError.reportError(
+            FlutterErrorDetails(
+              exception: error,
+              stack: stackTrace,
+              library: 'syncache_flutter',
+              context: ErrorDescription('while recovering pending mutations'),
+            ),
+          );
+          widget.onRecovered?.call(0);
+        });
   }
 
   @override

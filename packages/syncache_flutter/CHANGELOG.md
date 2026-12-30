@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The package (and its example app) now import Material widgets through
+  **`package:material_ui`** (`^1.14.0`, the framework's extracted Material
+  library) instead of the deprecated `package:flutter/material.dart`
+  entrypoint — new direct dependency. Widget types are unchanged; apps
+  that type-check against `flutter/material.dart` classes keep working
+  while that entrypoint remains, but should migrate alongside. The
+  Flutter SDK floor rises accordingly: this package now requires
+  **Flutter ≥ 3.47.0 / Dart ≥ 3.13.0** (the release that introduced
+  `material_ui`).
 - **BREAKING**: `ScopedSyncache.clearPendingMutations()` is now the
   **scoped** reset — it discards only that scope's pending mutations and
   deletes their outbox records, returning `Future<int>` (the count, after
