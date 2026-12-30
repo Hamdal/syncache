@@ -113,7 +113,8 @@ Future<void> main() async {
     mutation: Mutation<User>(
       apply: (current) =>
           User(id: current.id, name: 'Alice', email: 'alice@new.example.com'),
-      send: (next) async => next, // would hit the API
+      send: (ctx) async =>
+          MutationVerdict.applied(ctx.value), // would hit the API
     ),
     payload: {'op': 'update-email', 'id': '1'},
   );
@@ -127,7 +128,7 @@ Future<void> main() async {
   final restored = await online.recoverPendingMutations(
     (record) async => Mutation<User>(
       apply: (current) => current,
-      send: (next) async => next,
+      send: (ctx) async => MutationVerdict.applied(ctx.value),
     ),
   );
   print('Recovered $restored pending mutation(s)');

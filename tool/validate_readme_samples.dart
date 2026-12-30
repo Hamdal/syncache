@@ -163,10 +163,11 @@ void _writeScratchPackage(Directory scratch, String repoRoot) {
 name: readme_samples
 publish_to: none
 environment:
-  sdk: ^3.0.0
+  sdk: ^3.13.0
 dependencies:
   flutter:
     sdk: flutter
+  material_ui: ^1.14.0
   syncache:
     path: $repoRoot/packages/syncache
   syncache_flutter:
@@ -222,7 +223,7 @@ final analytics = Analytics();
 
 class Api {
   Future<User> getUser(int id) async => User(id: id, name: 'User \$id');
-  Future<User> updateUser(User user) async => user;
+  Future<User> updateUser(User user, {String? idempotencyKey}) async => user;
   Future<List<Post>> getPosts() async => const [Post(id: 1, title: 't')];
 }
 
@@ -242,7 +243,7 @@ class Analytics {
 const String _corePreamble = '''
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_flutter/syncache_flutter.dart';
 import 'package:syncache_hive/syncache_hive.dart';
@@ -253,7 +254,7 @@ late final Syncache<User> cache;
 late final Syncache<User> userCache;
 late final HiveStore<User> store;
 var user = const User(id: 123, name: 'Old Name');
-final mutation = Mutation<User>(apply: (u) => u, send: (u) async => u);
+final mutation = Mutation<User>(apply: (u) => u, send: (ctx) async => MutationVerdict.applied(ctx.value));
 void showSyncBanner(bool visible) {}
 
 class Connectivity {
@@ -268,12 +269,12 @@ class MyApp extends StatelessWidget {
 }
 
 Future<Mutation<User>> resolvePending(PendingMutationRecord record) async {
-  return Mutation<User>(apply: (u) => u, send: (u) async => u);
+  return Mutation<User>(apply: (u) => u, send: (ctx) async => MutationVerdict.applied(ctx.value));
 }
 ''';
 
 const String _flutterPreamble = '''
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_flutter/syncache_flutter.dart';
 
@@ -338,7 +339,7 @@ var key = 'user:1';
 
 const String _workmanagerPreamble = '''
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_workmanager/syncache_workmanager.dart';
 import 'package:workmanager/workmanager.dart';
@@ -352,7 +353,7 @@ Future<Syncache<User>> buildUserCache() async =>
     Syncache<User>(store: MemoryStore<User>(), outbox: MemoryMutationOutbox());
 
 Future<Mutation<User>> resolveUserRecord(PendingMutationRecord record) async =>
-    Mutation<User>(apply: (u) => u, send: (u) async => u);
+    Mutation<User>(apply: (u) => u, send: (ctx) async => MutationVerdict.applied(ctx.value));
 
 Future<Syncache<List<Post>>> buildPostListCache() async =>
     Syncache<List<Post>>(
@@ -360,7 +361,8 @@ Future<Syncache<List<Post>>> buildPostListCache() async =>
 
 Future<Mutation<List<Post>>> resolvePostRecord(
         PendingMutationRecord record) async =>
-    Mutation<List<Post>>(apply: (list) => list, send: (list) async => list);
+    Mutation<List<Post>>(
+        apply: (list) => list, send: (ctx) async => MutationVerdict.applied(ctx.value));
 
 SyncacheBackgroundFlusher buildFlusher() => SyncacheBackgroundFlusher(
       registrations: [

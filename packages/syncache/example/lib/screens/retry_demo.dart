@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 
 import '../models/user.dart';
@@ -232,18 +232,18 @@ class _RetryDemoScreenState extends State<RetryDemoScreen> {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.primaryContainer,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .primaryContainer,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Text(
                             'Attempts: $_attemptCount',
                             style: Theme.of(context).textTheme.labelSmall
                                 ?.copyWith(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onPrimaryContainer,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onPrimaryContainer,
                                 ),
                           ),
                         ),
@@ -418,9 +418,9 @@ class _RetryDemoScreenState extends State<RetryDemoScreen> {
                   Padding(
                     padding: const EdgeInsets.all(16),
                     child: Card(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.surfaceContainerHighest,
+                      color: Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerHighest,
                       child: Padding(
                         padding: const EdgeInsets.all(12),
                         child: Column(
@@ -438,9 +438,9 @@ class _RetryDemoScreenState extends State<RetryDemoScreen> {
                                   'RetryConfig',
                                   style: Theme.of(context).textTheme.titleSmall
                                       ?.copyWith(
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.primary,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
                                       ),
                                 ),
                               ],

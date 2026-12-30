@@ -35,8 +35,8 @@ Platform notes for the background part:
 
 - **iOS:** the Runner already sets `UIBackgroundModes: fetch` and lists
   `syncache.periodic-flush` under `BGTaskSchedulerPermittedIdentifiers`
-  (iOS 14+ deployment target). Actual task timing is iOS-controlled.
+  (iOS 15+ deployment target). Actual task timing is iOS-controlled.
 - **Android:** no setup needed; periodic runs are at least 15 minutes
-  apart and `minSdk` is 23 (workmanager requirement).
+  apart and `minSdk` follows the Flutter default (24), which satisfies workmanager's requirement of 23.
 
 `syncache_workmanager`'s own README documents the full pattern.

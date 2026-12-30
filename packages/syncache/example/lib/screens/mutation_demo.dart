@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 
 import '../models/todo.dart';
@@ -116,7 +116,8 @@ class _MutationDemoScreenState extends State<MutationDemoScreen> {
           // Optimistic update - runs immediately
           apply: (current) => current.toggleTodo(todo.id),
           // Sync to server - runs in background
-          send: (optimistic) => fakeApi.updateTodos(optimistic),
+          send: (ctx) async =>
+              MutationVerdict.applied(await fakeApi.updateTodos(ctx.value)),
         ),
       );
       _addEvent('Toggle #${todo.id} synced to server');
@@ -160,7 +161,8 @@ class _MutationDemoScreenState extends State<MutationDemoScreen> {
             );
             return current.addTodo(newTodo);
           },
-          send: (optimistic) => fakeApi.addTodo(_todos!, title),
+          send: (ctx) async =>
+              MutationVerdict.applied(await fakeApi.addTodo(_todos!, title)),
         ),
       );
       _addEvent('Add "$title" synced to server');

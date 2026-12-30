@@ -5,6 +5,126 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- **BREAKING**: `Mutation.send` now receives a `MutationSendContext<T>` (the
+  optimistic `value`, the stable `operationId`, and a per-process `attempt`
+  counter) and returns a `Future<MutationVerdict<T>>` instead of a bare
+  value. `MutationVerdict` is a sealed set: `Applied` (the write landed —
+  wrap the previously-returned value in `MutationVerdict.applied(...)`),
+  `Retry` (transient per the server; re-attempted after an optional
+  server-advised delay without consuming the retry budget and without
+  firing `onMutationRetry`), and `Rejected` (deterministic 4xx-class
+  rejection; see below). Throwing from `send` keeps the exact previous
+  semantics (retryIf/maxAttempts, plus the conflict machinery for
+  `SyncacheConflictException`), so migration is mechanical and incremental:
+  `send: (user) => api.update(user)` becomes
+  `send: (ctx) async => MutationVerdict.applied(await api.update(ctx.value))`.
+- **BREAKING**: `MutationOutcome` gained the `MutationRejected` and
+  `MutationSuperseded` cases, so exhaustive `switch`es over outcomes must
+  add them (sealed-class exhaustiveness makes this a compile-time break,
+  same as 0.6.0's `MutationResolved`).
+- Mutations that throw with `retryIf` returning `false` still settle on the
+  first attempt, but rejection-classified sends can now settle as
+  `MutationRejected` — a distinct, honest outcome — instead of surfacing as
+  budget exhaustion.
+
+### Added
+
+- **Keyed coalescing.** `mutate(entityKey:, mutationKind:)` opts a mutation
+  into per-entity coalescing: when a mutation is enqueued for an entity
+  that already has a pending (not in-flight) mutation, the newer intent
+  **replaces** the older one instead of queueing behind it — closing the
+  silent-data-loss class where FIFO replay over a version-preconditioned
+  backend loses the newest offline edit. Precedence: `upsert` replaces
+  `upsert`; `delete` (tombstone) replaces `upsert` or `delete`; an `upsert`
+  never replaces a pending `delete` (delete-then-re-create replays in
+  order, never silently resurrecting). The survivor settles the replaced
+  mutation's handle with the new `MutationSuperseded` outcome + new
+  `SyncacheObserver.onMutationSuperseded(key, supersededById)` event,
+  inherits its outbox position (`seq`), and performs no store write (the
+  cache already reflects the newest intent). In-flight sends are exempt
+  (they cannot be retracted; the existing same-cache-key rebasing chains
+  values); a `retrying` mutation is replaceable — coalescing cancels a
+  doomed retry. Works with or without an outbox; entity keys are backend
+  identity and are never scope-prefixed by `ScopedSyncache`. Fits
+  PUT/DELETE-shaped (upsert/tombstone) endpoints — POST-create flows must
+  not pass `entityKey`. The pair is validated: passing only one of
+  `entityKey`/`mutationKind` throws `StateError`.
+- **Per-scope mutation reset.** New `Syncache.clearScopeMutations(scope)`
+  discards every pending mutation whose cache key lives in `scope`
+  (keys prefixed `'$scope:'`) and deletes their outbox records — closing
+  the cross-account replay class where a signed-out account's queued
+  writes could land in the next session. The returned future resolves
+  **after** the outbox deletes land, so a following
+  `recoverPendingMutations` cannot race them and resurrect the old
+  account's records. In-flight sends cannot be retracted, but they are
+  not exempt from the guarantee: each is marked discard-on-settle (a
+  success settles normally; a failure, `Retry` verdict, or conflict is
+  dropped, never retried) and its durable record is deleted during the
+  clear, so a crash mid-request cannot replay the signed-out account's
+  write either. `ScopedSyncache.clearPendingMutations()` is now the scoped
+  delegate (returns `Future<int>`); the all-scopes behavior moved to
+  `ScopedSyncache.clearAllPendingMutations()` (**BREAKING**). See the
+  account-switch recipe in the `clearScopeMutations` dartdoc and the
+  README's scoping section.
+- **Composite outbox ordering.** `MutationOutbox.loadAll` is now specified
+  as `(seq, queuedAt, id)` ascending (implementations must honor it;
+  `MemoryMutationOutbox` does). The tie-break makes the keyed-coalescing
+  crash window deterministic: the survivor's record is saved before the
+  superseded one is deleted, so a crash in between leaves two records with
+  the same `seq`, and replaying older-first converges on the survivor for
+  unconditioned backends. (Preconditioned backends see the stale replay
+  bump the version and the survivor fail loudly — see the README.)
+- **Mutation verdicts.** `send` returns a sealed `MutationVerdict<T>`:
+  `Applied(value)` settles with `MutationSuccess`, `Rejected(reason)`
+  settles terminally with the new `MutationRejected<T>` outcome + new
+  `SyncacheObserver.onMutationRejected(key, reason)` event (the optimistic
+  value stays visible; no store write, invalidation, or refetch is
+  performed by the rejection), and `Retry(after?)` paces a re-attempt
+  without consuming `MutationRetryConfig.maxAttempts` (backoff keyed on the
+  attempt counter, so repeated `Retry()` verdicts grow rather than spin;
+  `onMutationRetry` intentionally does not fire — it is an error event).
+- **Default `operationId`.** Every new `PendingMutationRecord` carries a
+  UUID-shaped, persisted idempotency key (`Random.secure()`, no new
+  dependency) — stable across retries **and** crash-replay — surfaced to
+  `send` via `MutationSendContext.operationId`. Records persisted before
+  this release decode with a null `operationId` (by design; do not
+  synthesize a fallback), and that null is preserved through recovery —
+  `MutationSendContext.operationId` stays null for them, so apps
+  forwarding the key only when non-null never send a synthetic id.
+  `mutate(operationId: ...)` accepts an app-supplied key. See the README
+  "Replay safety" checklist.
+
+### Fixed
+
+- **Superseded mutation's outbox record could outlive its deletion when
+  the survivor's save failed.** The crash-safe ordering deleted the
+  superseded record unconditionally after `_saveToOutbox` completed, but
+  that method reports save failures via `onOutboxError` instead of
+  throwing — so a failed survivor save still deleted the victim's
+  durable record, and a crash then lost **both** writes. The victim's
+  delete is now gated on the survivor's record actually landing (or the
+  survivor itself being discarded): on a failed save the older intent
+  survives and replays, as before the introduction of coalescing.
+- **`clearPendingMutations` could not stop a retrying mutation.** The
+  keep-the-in-flight-send rule keyed on queue position, so a mutation
+  sleeping out a `Retry`-verdict (or budget) backoff — not in flight —
+  was kept and kept sending after the clear. `clear()` now keeps only
+  genuinely syncing mutations and marks them discard-on-settle: their
+  current attempt may land, but a failed attempt settles
+  `MutationDiscarded` instead of re-entering the retry loop, honoring the
+  documented "no further mutations are processed" contract.
+- **Legacy records' null `operationId` was silently replaced on
+  recovery.** The recovery path handed the record's (deliberately null)
+  id into a constructor that mints a fresh one — every crash-replay of a
+  pre-0.7.0 record sent a different UUID to the server, breaking
+  server-side dedupe for apps that forward the key only when non-null.
+  Recovery now preserves null verbatim
+  (`PendingMutation.recovered`).
+
 ## 0.6.0
 
 ### Added

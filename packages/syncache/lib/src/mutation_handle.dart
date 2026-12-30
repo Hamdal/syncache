@@ -111,6 +111,56 @@ class MutationResolved<T> extends MutationOutcome<T> {
       'MutationResolved($resolvedValue, wasConflict: $wasConflict)';
 }
 
+/// The mutation was **superseded**: a newer mutation targeting the same
+/// [PendingMutationRecord.entityKey] replaced it before it was sent (keyed
+/// coalescing — see `Syncache.mutate(entityKey:, mutationKind:)`).
+///
+/// The optimistic update the superseded mutation applied to the cache is
+/// already subsumed by the survivor's (computed at its own enqueue, on top
+/// of the superseded one), so no store write and no refetch happens. The
+/// survivor inherits the superseded mutation's outbox position, preserving
+/// cross-entity ordering.
+///
+/// ```dart
+/// switch (await handle.outcome) {
+///   case MutationSuperseded(:final supersededById):
+///     print('A newer edit ($supersededById) replaced this one');
+///   // ...
+/// }
+/// ```
+class MutationSuperseded<T> extends MutationOutcome<T> {
+  /// The id of the surviving mutation that replaced this one.
+  final String supersededById;
+
+  const MutationSuperseded(this.supersededById);
+
+  @override
+  String toString() => 'MutationSuperseded(supersededById: $supersededById)';
+}
+
+/// A mutation's [Mutation.send] returned a [Rejected] verdict: the server
+/// deterministically rejected the write (4xx-class). Terminal — the
+/// mutation is removed from the queue and its outbox record deleted, and
+/// it is **never retried**.
+///
+/// The optimistic value stays visible in the cache (Syncache does not roll
+/// it back or refetch); [reason] carries whatever the send surfaced from
+/// the response (parsed validation errors, a status code, …) for the UI.
+/// `SyncacheObserver.onMutationRejected` fires alongside this outcome.
+///
+/// Distinct from [MutationFailure] on purpose: a rejection is a *settled,
+/// understood* server decision ("this write is invalid"), not an exhausted
+/// retry budget — the two should never be conflated by UI code.
+class MutationRejected<T> extends MutationOutcome<T> {
+  /// Whatever the send attached to the [Rejected] verdict.
+  final Object? reason;
+
+  const MutationRejected([this.reason]);
+
+  @override
+  String toString() => 'MutationRejected(reason: $reason)';
+}
+
 /// A handle for awaiting the server-side outcome of one specific mutation.
 ///
 /// Returned by [Syncache.mutate]. The optimistic update is applied before
@@ -139,8 +189,9 @@ class MutationHandle<T> {
   const MutationHandle.fromCompleter(this._completer);
 
   /// Resolves when the mutation reaches a terminal outcome:
-  /// [MutationSuccess], [MutationResolved], [MutationFailure], or
-  /// [MutationDiscarded].
+  /// [MutationSuccess], [MutationResolved], [MutationRejected],
+  /// [MutationFailure], [MutationDiscarded], or [MutationSuperseded]
+  /// (keyed coalescing — switch exhaustively; the set is sealed).
   ///
   /// The future never errors — failures are delivered as
   /// [MutationFailure] outcomes. It also never times out: a mutation that

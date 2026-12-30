@@ -75,7 +75,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => '$v!',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
       );
 
@@ -133,7 +133,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (v) => '$v!',
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
       );
       offline.watch(

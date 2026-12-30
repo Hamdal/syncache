@@ -36,6 +36,15 @@ abstract class MutationOutbox {
   /// Removes all records.
   Future<void> clear();
 
-  /// Loads all records, ordered by [PendingMutationRecord.seq] ascending.
+  /// Loads all records, ordered by the composite
+  /// `(seq, queuedAt, id)` ascending.
+  ///
+  /// `seq` alone is ambiguous in one documented window: keyed coalescing
+  /// saves the survivor's record (inheriting the superseded record's seq)
+  /// before deleting the superseded one (crash-safe order), so a crash in
+  /// between leaves two records with the same seq. The `queuedAt` then
+  /// `id` tie-breaks replay the older — superseded — write first, so the
+  /// pair converges on the survivor. Implementations MUST honor the
+  /// composite order.
   Future<List<PendingMutationRecord>> loadAll();
 }

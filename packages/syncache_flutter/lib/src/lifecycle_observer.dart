@@ -50,7 +50,7 @@ class LifecycleConfig {
   /// )
   /// ```
   final void Function(String key, Object error, StackTrace stackTrace)?
-      onRefetchError;
+  onRefetchError;
 
   /// Creates a [LifecycleConfig] with the specified options.
   const LifecycleConfig({
@@ -81,11 +81,11 @@ class LifecycleConfig {
 
   @override
   int get hashCode => Object.hash(
-        refetchOnResume,
-        refetchOnResumeMinDuration,
-        refetchOnReconnect,
-        onRefetchError,
-      );
+    refetchOnResume,
+    refetchOnResumeMinDuration,
+    refetchOnReconnect,
+    onRefetchError,
+  );
 }
 
 /// Tracks an active watcher for lifecycle-based refetching.
@@ -191,21 +191,21 @@ class SyncacheLifecycleObserver<T> with WidgetsBindingObserver {
     _isAttached = true;
 
     if (network != null) {
-      _connectivitySubscription = network!.onConnectivityChanged.listen(
-        (isOnline) {
-          if (!isOnline) return;
+      _connectivitySubscription = network!.onConnectivityChanged.listen((
+        isOnline,
+      ) {
+        if (!isOnline) return;
 
-          // Refresh watchers on reconnect (unless disabled).
-          if (config.refetchOnReconnect) {
-            unawaited(_refetchAll());
-          }
+        // Refresh watchers on reconnect (unless disabled).
+        if (config.refetchOnReconnect) {
+          unawaited(_refetchAll());
+        }
 
-          // Belt-and-braces: flush queued mutations on reconnect even for
-          // caches whose Network is not a ReactiveNetwork (and therefore
-          // does not flush them itself).
-          unawaited(cache.processPendingMutations());
-        },
-      );
+        // Belt-and-braces: flush queued mutations on reconnect even for
+        // caches whose Network is not a ReactiveNetwork (and therefore
+        // does not flush them itself).
+        unawaited(cache.processPendingMutations());
+      });
     }
   }
 

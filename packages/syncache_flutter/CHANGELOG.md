@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- **BREAKING**: the package (and its example app) now build their Material
+  widgets on **`package:material_ui`** (`^1.14.0`, the framework's
+  extracted Material library) instead of the deprecated
+  `package:flutter/material.dart` entrypoint — new direct dependency.
+  The two libraries carry **separate, non-interoperable class
+  hierarchies**: an app still rooted in the SDK's `MaterialApp` cannot
+  host this package's Material widgets — pushing
+  `SyncacheInspectorScreen` fails the `MaterialLocalizations` assert in
+  debug, and in release builds theming silently falls back. Root the
+  app in material_ui's `MaterialApp`, or bridge a mixed tree with its
+  `MaterialUiCompatibilityBridge` via `MaterialApp.builder` while
+  migrating — see the official material_ui migration guide. The Flutter
+  SDK floor rises accordingly: this package now requires
+  **Flutter ≥ 3.47.0 / Dart ≥ 3.13.0** (the release that introduced
+  `material_ui`).
+- **BREAKING**: `ScopedSyncache.clearPendingMutations()` is now the
+  **scoped** reset — it discards only that scope's pending mutations and
+  deletes their outbox records, returning `Future<int>` (the count, after
+  the deletes land). The old all-scopes behavior moved to
+  `ScopedSyncache.clearAllPendingMutations()`. `Syncache.clearPendingMutations()`
+  is unchanged (all scopes).
+- **BREAKING**: `Mutation.send` now returns a `MutationVerdict<T>` and
+  receives a `MutationSendContext<T>` — see the `syncache` changelog for
+  the full migration (the resolver callbacks this package wires pass
+  through unchanged).
+
 ## 0.6.0
 
 ### Added

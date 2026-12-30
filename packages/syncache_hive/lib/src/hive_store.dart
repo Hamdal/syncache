@@ -564,7 +564,7 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
     );
   }
 
-  /// Recursively casts a Hive map to a proper Dart Map<String, dynamic>.
+  /// Recursively casts a Hive map to a proper Dart `Map<String, dynamic>`.
   ///
   /// Hive stores maps as `Map<dynamic, dynamic>`, but JSON serialization
   /// typically expects `Map<String, dynamic>`. This method performs the

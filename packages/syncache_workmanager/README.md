@@ -39,7 +39,7 @@ A **durable outbox is mandatory** for this package to be useful: `MemoryMutation
 ## Quick start
 
 ```dart
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_hive/syncache_hive.dart';
@@ -100,7 +100,12 @@ Future<Mutation<User>> resolveUserRecord(PendingMutationRecord record) async {
     case 'rename':
       return Mutation<User>(
         apply: (user) => user.copyWith(name: record.payload['name'] as String),
-        send: (user) => api.renameUser(record.payload['userId'] as int, user.name),
+        send: (ctx) async => MutationVerdict.applied(
+          await api.renameUser(
+            record.payload['userId'] as int,
+            ctx.value.name,
+          ),
+        ),
       );
     default:
       throw UnimplementedError('unknown op ${record.payload['op']}');
@@ -145,7 +150,7 @@ await cache.mutate(
   key: 'user:123',
   mutation: Mutation<User>(
     apply: (user) => user.copyWith(name: 'New Name'),
-    send: (user) => api.updateUser(user),
+send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
   ),
   payload: {'op': 'rename', 'userId': 123, 'name': 'New Name'},
   optimisticSnapshot: user.toJson(),
@@ -217,7 +222,29 @@ SyncacheBackgroundFlusher(registrations: [
 
 ### Idempotency (read this)
 
-If the foreground app is alive while a background task fires, both isolates can briefly hold the same mutations: the background one recovers them from the outbox and sends, while the foreground queue still holds them in memory and sends again later. This is inherent to outbox replay across processes — make server endpoints idempotent and put a client-generated operation id in the payload for deduplication (the same rule `recoverPendingMutations` already documents). In practice the overlap window is small: the background task deletes each record when its send settles, and the foreground instance's own sends make the second delete a no-op.
+If the foreground app is alive while a background task fires, both isolates can briefly hold the same mutations: the background one recovers them from the outbox and sends, while the foreground queue still holds them in memory and sends again later. This is inherent to outbox replay across processes — make server endpoints idempotent and forward the record's auto-generated `operationId` (surfaced to your `send` as `ctx.operationId`) for deduplication — the same rule `recoverPendingMutations` already documents. In practice the overlap window is small: the background task deletes each record when its send settles, and the foreground instance's own sends make the second delete a no-op.
+
+### Account switching
+
+A background flush must never run for a signed-out account's records after
+the session has changed. On sign-out, tear down **before** the next
+session's recovery, and keep the flusher from running in between:
+
+```dart
+// Sign-out teardown, in this order:
+await cache.clearScopeMutations('account:A'); // pending queue + outbox records
+await cache.clearScope('account:A');          // cached entries
+// … disable/reschedule background tasks here if your dispatcher can …
+// Only then construct the new session and call recoverPendingMutations.
+```
+
+`clearScopeMutations` resolves only after its outbox deletes have landed,
+so a recovery that starts afterwards cannot resurrect the old account's
+records — but a *background task firing in between* would recover them
+before the deletes happen (or with them half-done on a failed delete).
+Gate your `callbackDispatcher` on the current account (e.g. ignore the run
+when the stored account id no longer matches the one the records belong
+to), exactly as you would gate any other work on session state.
 
 ### Time budgets
 
@@ -240,11 +267,11 @@ No native setup required — Android's WorkManager works out of the box.
 
 - **15-minute minimum** periodic frequency; tighter values are clamped.
 - Aggressive vendors (Xiaomi, Huawei, …) kill scheduled work via battery optimizers — direct users to whitelist the app for reliable flushes.
-- If a flush must survive long-running uploads, pass a `foregroundServiceConfig` when registering (Android 14+ requires declaring the service type — the plugin already declares `dataSync` for you; Android 13+ needs `POST_NOTIFICATIONS` for the notification to be visible).
+- If a flush must survive long-running uploads, call `Workmanager()` directly with `foregroundServiceConfig` instead of the Syncache wrappers (the wrappers do not forward it) (Android 14+ requires declaring the service type — the plugin already declares `dataSync` for you; Android 13+ needs `POST_NOTIFICATIONS` for the notification to be visible).
 
 ### iOS
 
-Minimum deployment target **iOS 14**. Two options, pick one:
+Two options, pick one. (workmanager_apple itself needs iOS 14; current Flutter 3.47+ already sets your real floor at iOS 15.)
 
 **Option A — Background Fetch (simplest, ~once per day):** add `fetch` to `UIBackgroundModes` in Info.plist and rely on the automatic periodic fetch. Scheduling is entirely iOS's call — typically once per day, based on the user's usage pattern. Fine as a slow safety net; do not rely on it for timely flushes.
 
@@ -255,7 +282,7 @@ Minimum deployment target **iOS 14**. Two options, pick one:
 </array>
 ```
 
-**Option C — Periodic task via BGTaskScheduler (recommended):** add `fetch` to `UIBackgroundModes`, and list the flush task's `uniqueName` under `BGTaskSchedulerPermittedIdentifiers` — on iOS the uniqueName **is** the BGTaskScheduler identifier, and it must match exactly or the task fails with `BGTaskSchedulerErrorDomain Code 3`:
+**Option B — Periodic task via BGTaskScheduler (recommended):** add `fetch` to `UIBackgroundModes`, and list the flush task's `uniqueName` under `BGTaskSchedulerPermittedIdentifiers` — on iOS the uniqueName **is** the BGTaskScheduler identifier, and it must match exactly or the task fails with `BGTaskSchedulerErrorDomain Code 3`:
 
 ```xml
 <key>UIBackgroundModes</key>

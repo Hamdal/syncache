@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 
 import '../models/user.dart';
@@ -45,6 +45,7 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
   int _session = 1;
   User? _user;
   List<PendingMutationInfo> _pending = const [];
+  String? _lastRejection;
   final List<String> _log = [];
 
   @override
@@ -72,6 +73,13 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
           onOutboxError: (e) => _appendLog('Outbox error: $e'),
           onOutboxReplayFailed: (record, error) =>
               _appendLog('Replay failed for ${record.id}: $error'),
+          onMutationSuperseded: (key, supersededBy) => _appendLog(
+            'Edit superseded — $supersededBy carries the newest intent',
+          ),
+          onMutationRejected: (key, reason) {
+            _appendLog('Server rejected the write: $reason');
+            if (mounted) setState(() => _lastRejection = '$reason');
+          },
         ),
       ],
     );
@@ -91,7 +99,8 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
       // Mutation from the serialized change.
       return Mutation<User>(
         apply: (user) => user.copyWith(name: record.payload['name'] as String),
-        send: (user) => fakeApi.updateUser(user),
+        send: (ctx) async =>
+            MutationVerdict.applied(await fakeApi.updateUser(ctx.value)),
       );
     });
     if (resolved > 0) {
@@ -122,11 +131,16 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
     final current = _user;
     if (current == null) return;
     final optimistic = current.copyWith(name: newName);
+    // entityKey + mutationKind opt this edit into keyed coalescing: queued
+    // offline twice for the same user, only the newest edit is ever sent.
     await _cache.mutate(
       key: 'user:profile',
+      entityKey: 'user:profile',
+      mutationKind: MutationKind.upsert,
       mutation: Mutation<User>(
         apply: (user) => user.copyWith(name: newName),
-        send: (user) => fakeApi.updateUser(user),
+        send: (ctx) async =>
+            MutationVerdict.applied(await fakeApi.updateUser(ctx.value)),
       ),
       payload: {'op': 'rename', 'name': newName},
       // Persist the optimistic value so recovery replays the exact
@@ -136,9 +150,40 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
     _appendLog(
       _network.isOnline
           ? 'Mutated & synced "$newName"'
-          : 'Queued "$newName" (with snapshot)',
+          : 'Queued "$newName" (coalesces with pending edits of user:profile)',
     );
     await _refreshUser();
+  }
+
+  /// A write the "server" will deterministically reject (4xx-class).
+  /// The verdict settles it once — no retry budget burn — and the demo
+  /// surfaces honest copy instead of a generic failure.
+  Future<void> _queueInvalidEdit() async {
+    if (_user == null) return;
+    final handle = await _cache.mutate(
+      key: 'user:profile',
+      entityKey: 'user:profile',
+      mutationKind: MutationKind.upsert,
+      mutation: Mutation<User>(
+        apply: (user) => user.copyWith(name: ''),
+        send: (ctx) async {
+          // Stand-in for a 422 response body.
+          if (ctx.value.name.isEmpty) {
+            return MutationVerdict.rejected('name must not be empty');
+          }
+          return MutationVerdict.applied(await fakeApi.updateUser(ctx.value));
+        },
+      ),
+      payload: {'op': 'rename', 'name': ''},
+    );
+    final outcome = await handle.outcome;
+    if (outcome is MutationRejected<String>) {
+      _appendLog(
+        'Rejected write settled once (optimistic value stays visible)',
+      );
+    } else if (outcome is MutationSuccess<String>) {
+      _appendLog('Edit synced (toggle only rejects empty names)');
+    }
   }
 
   /// Simulates a process death: dispose the cache and build a fresh one
@@ -164,6 +209,37 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (_lastRejection != null)
+              Card(
+                color: Theme.of(context).colorScheme.errorContainer,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.error_outline,
+                        color: Theme.of(context).colorScheme.onErrorContainer,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'The server rejected this write: $_lastRejection\n'
+                          'Kept on this device; not sent again.',
+                          style: TextStyle(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onErrorContainer,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => setState(() => _lastRejection = null),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -214,7 +290,13 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
             FilledButton.icon(
               onPressed: _renameUser,
               icon: const Icon(Icons.edit),
-              label: const Text('Rename user (mutate with payload)'),
+              label: const Text('Rename user (coalesces per entity)'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _queueInvalidEdit,
+              icon: const Icon(Icons.block),
+              label: const Text('Queue invalid edit (server rejects 4xx)'),
             ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
@@ -268,18 +350,21 @@ class _DemoNetwork implements Network {
   void setOnline(bool online) => _isOnline = online;
 }
 
-/// Observer forwarding outbox events to the demo log.
+/// Observer forwarding outbox and mutation-lifecycle events to the log.
 class _DemoObserver extends SyncacheObserver {
   final void Function(Object error) _onOutboxError;
   final void Function(PendingMutationRecord record, Object error)
   _onOutboxReplayFailed;
+  final void Function(String key, String supersededById)? _onSuperseded;
+  final void Function(String key, Object? reason)? _onRejected;
 
   _DemoObserver({
-    required void Function(Object error) onOutboxError,
-    required void Function(PendingMutationRecord record, Object error)
-    onOutboxReplayFailed,
-  }) : _onOutboxError = onOutboxError,
-       _onOutboxReplayFailed = onOutboxReplayFailed;
+    required this._onOutboxError,
+    required this._onOutboxReplayFailed,
+    void Function(String key, String supersededById)? onMutationSuperseded,
+    void Function(String key, Object? reason)? onMutationRejected,
+  }) : _onSuperseded = onMutationSuperseded,
+       _onRejected = onMutationRejected;
 
   @override
   void onOutboxError(Object error) => _onOutboxError(error);
@@ -287,4 +372,12 @@ class _DemoObserver extends SyncacheObserver {
   @override
   void onOutboxReplayFailed(PendingMutationRecord record, Object error) =>
       _onOutboxReplayFailed(record, error);
+
+  @override
+  void onMutationSuperseded(String key, String supersededById) =>
+      _onSuperseded?.call(key, supersededById);
+
+  @override
+  void onMutationRejected(String key, Object? reason) =>
+      _onRejected?.call(key, reason);
 }

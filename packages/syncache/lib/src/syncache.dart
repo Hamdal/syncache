@@ -70,7 +70,7 @@ import 'syncache_stats.dart';
 ///   key: 'user:123',
 ///   mutation: Mutation<User>(
 ///     apply: (user) => user.copyWith(name: 'New Name'),
-///     send: (user) => api.updateUser(user),
+///     send: (ctx) => MutationVerdict.applied(api.updateUser(ctx.value)),
 ///   ),
 /// );
 /// ```
@@ -956,11 +956,50 @@ class Syncache<T> {
   /// [Mutation.send] function is then queued for background sync to
   /// persist the change.
   ///
-  /// If `send` succeeds, the server's response replaces the optimistic value.
-  /// If `send` fails, the mutation remains queued and will retry when online.
+  /// If `send` succeeds (an `Applied` verdict), the server's response
+  /// replaces the optimistic value. A `Rejected` verdict settles the
+  /// mutation terminally (never retried; the optimistic value stays
+  /// visible and `onMutationRejected` fires). A `Retry` verdict re-attempts
+  /// after a server-advised delay without consuming the retry budget.
+  /// If `send` throws, the mutation remains queued and will retry when
+  /// online (or resolve via the conflict machinery for
+  /// `SyncacheConflictException`).
   ///
   /// Watchers of the [key] are notified of both the optimistic update
   /// and the eventual server confirmation.
+  ///
+  /// [operationId] optionally supplies the stable idempotency key for this
+  /// mutation's outbox record; when omitted a UUID-shaped id is generated.
+  /// It is identical across retries and crash-replays — surface it in
+  /// `send` via `MutationSendContext.operationId` (e.g. as an
+  /// `Idempotency-Key` header) so replays dedupe server-side. See the
+  /// README's "Replay safety" checklist.
+  ///
+  /// ## Keyed coalescing (`entityKey` + `mutationKind`)
+  ///
+  /// Pass **both** [entityKey] (the backend entity this mutation targets,
+  /// e.g. `'note:42'`) and [mutationKind] to opt this mutation into keyed
+  /// coalescing. When a mutation is enqueued for an entity that already has
+  /// a pending (not in-flight) mutation, the newer intent **replaces** the
+  /// older one instead of queueing behind it:
+  ///
+  /// | Pending ↓ / Incoming → | `MutationKind.upsert` | `MutationKind.delete` |
+  /// |---|---|---|
+  /// | `upsert` | replace (newest content wins) | replace (tombstone wins) |
+  /// | `delete` | **append** — never silently resurrect | replace (one tombstone) |
+  ///
+  /// The survivor settles the replaced mutation's handle with
+  /// `MutationSuperseded` and fires `onMutationSuperseded`; it inherits the
+  /// replaced mutation's outbox position, so cross-entity ordering is
+  /// preserved. This closes the silent-data-loss class where FIFO replay
+  /// over a version-preconditioned backend loses the newest edit: two
+  /// offline edits of one note now send **once**, with the newest content.
+  ///
+  /// Coalescing fits PUT/DELETE-shaped (upsert/tombstone) endpoints.
+  /// POST-create flows must not pass `entityKey`. The pair is validated:
+  /// passing only one throws [StateError]. [entityKey] works with or
+  /// without an outbox; entity keys are backend identity — scopes never
+  /// prefix them.
   ///
   /// Returns a [MutationHandle] for awaiting *this* mutation's server
   /// confirmation. The returned future completes as soon as the optimistic
@@ -972,7 +1011,7 @@ class Syncache<T> {
   ///   key: 'user:123',
   ///   mutation: Mutation<User>(
   ///     apply: (user) => user.copyWith(name: 'New Name'),
-  ///     send: (user) => api.updateUser(user),
+  ///     send: (ctx) => MutationVerdict.applied(api.updateUser(ctx.value)),
   ///   ),
   /// );
   ///
@@ -1045,6 +1084,9 @@ class Syncache<T> {
     Map<String, Object?>? payload,
     Object? optimisticSnapshot,
     ConflictResolver<T>? conflictResolver,
+    String? operationId,
+    String? entityKey,
+    MutationKind? mutationKind,
   }) async {
     _checkNotDisposed();
     if ((payload != null || optimisticSnapshot != null) && outbox == null) {
@@ -1053,6 +1095,13 @@ class Syncache<T> {
         'MutationOutbox is configured. Pass an outbox to the Syncache '
         'constructor — without one the data could never be persisted and '
         'the mutation would be lost on process death.',
+      );
+    }
+    if ((entityKey == null) != (mutationKind == null)) {
+      throw StateError(
+        'mutate(entityKey: ...) and mutate(mutationKind: ...) must be '
+        'provided together: an entity key without an intent kind (or vice '
+        'versa) cannot express the coalescing rules. Pass both, or neither.',
       );
     }
     final cached = await store.read(key);
@@ -1087,6 +1136,9 @@ class Syncache<T> {
       payload: payload,
       optimisticSnapshot: optimisticSnapshot,
       conflictResolver: conflictResolver,
+      operationId: operationId,
+      entityKey: entityKey,
+      mutationKind: mutationKind,
     );
     await _mutationQueue.add(pending);
     return pending.handle;
@@ -1106,10 +1158,15 @@ class Syncache<T> {
   ///     case 'updateName':
   ///       return Mutation<User>(
   ///         apply: (u) => u.copyWith(name: record.payload['name'] as String),
-  ///         send: (_) => api.updateName(
-  ///           record.payload['userId'] as int,
-  ///           record.payload['name'] as String,
-  ///         ),
+  ///         send: (ctx) async {
+  ///           final response = await api.updateName(
+  ///             record.payload['userId'] as int,
+  ///             record.payload['name'] as String,
+  ///           );
+  ///           return MutationVerdict.applied(
+  ///             User.fromJson(response),
+  ///           );
+  ///         },
   ///       );
   ///     default:
   ///       throw UnimplementedError('unknown op ${record.payload['op']}');
@@ -1145,6 +1202,49 @@ class Syncache<T> {
     return _mutationQueue.recover(resolve);
   }
 
+  /// Discards every pending mutation whose cache key lives in [scope]
+  /// (keys prefixed `'$scope:'`) and deletes their outbox records, so a
+  /// signed-out account's queued writes can never replay into another
+  /// account's session. Returns the number of cleared mutations —
+  /// including in-flight ones (see below) — and resolves only after the
+  /// outbox deletes have landed.
+  ///
+  /// The scope is carried by the cache-key prefix — that is the documented
+  /// contract: `scoped.mutate` prefixes keys with `'$scope:'`, so a scoped
+  /// mutation's outbox record carries its scope. (An unscoped `mutate` with
+  /// a look-alike key is by definition in that namespace.)
+  ///
+  /// In-flight (already sending) mutations are not removed — an HTTP
+  /// request cannot be retracted — but they are **not exempt from the
+  /// guarantee**: each is marked discard-on-settle (the attempt never
+  /// retries: a failure, a `Retry` verdict, or a thrown conflict drops it,
+  /// while a success settles normally since the write has landed) and its
+  /// durable outbox record is deleted during this call, so a process death
+  /// mid-request cannot replay the signed-out account's write either.
+  ///
+  /// ## Account-switch recipe
+  ///
+  /// On sign-out, before any flush or recovery for the next session:
+  ///
+  /// ```dart
+  /// await cache.clearScopeMutations(oldAccount); // queue + outbox records
+  /// await cache.clearScope(oldAccount);          // cached entries
+  /// ```
+  ///
+  /// The returned future resolves after the outbox deletes have landed, so
+  /// a following [recoverPendingMutations] cannot re-enqueue the
+  /// signed-out account's records. The background flusher
+  /// (`syncache_workmanager`) must not run between the teardown and the
+  /// new session's recovery.
+  ///
+  /// If an outbox delete fails, the record remains and is reported via
+  /// `SyncacheObserver.onOutboxError` (outbox failures never block cache
+  /// operations).
+  Future<int> clearScopeMutations(String scope) {
+    _checkNotDisposed();
+    return _mutationQueue.clearScopeMutations(scope);
+  }
+
   /// Returns the number of pending mutations.
   int get pendingMutationCount {
     _checkNotDisposed();
@@ -1175,11 +1275,15 @@ class Syncache<T> {
     return _mutationQueue.isSyncedStream;
   }
 
-  /// Removes all pending mutations from the sync queue.
+  /// Removes all pending mutations from the sync queue. No further
+  /// mutations are processed.
   ///
-  /// The mutation currently syncing (if any) is allowed to finish, but no
-  /// further mutations are processed. Removed mutations' handles settle
-  /// with [MutationDiscarded].
+  /// The mutation currently syncing (if any) is allowed to finish its
+  /// current attempt — a success settles [MutationSuccess] — but a failed
+  /// attempt is **not** retried: the mutation is dropped and its handle
+  /// settles with [MutationDiscarded]. A retrying (backoff-sleeping)
+  /// mutation is removed outright, cancelling its retry. All removed
+  /// mutations' handles settle with [MutationDiscarded].
   void clearPendingMutations() {
     _checkNotDisposed();
     _mutationQueue.clear();

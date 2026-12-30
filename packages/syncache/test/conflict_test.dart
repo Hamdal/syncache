@@ -396,9 +396,9 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (current) => '$current+m2',
-          send: (value) async {
-            m2Received = value;
-            return 'server-2';
+          send: (ctx) async {
+            m2Received = ctx.value;
+            return MutationVerdict.applied('server-2');
           },
         ),
       );

@@ -156,9 +156,7 @@ class FlutterNetwork implements ReactiveNetwork {
 
   bool _isConnected(List<ConnectivityResult> results) {
     // Connected if any result indicates connectivity
-    return results.any(
-      (r) => r != ConnectivityResult.none,
-    );
+    return results.any((r) => r != ConnectivityResult.none);
   }
 
   @override

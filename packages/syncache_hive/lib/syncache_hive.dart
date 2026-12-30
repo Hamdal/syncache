@@ -45,7 +45,7 @@
 ///   // ... rest of setup
 /// }
 /// ```
-library syncache_hive;
+library;
 
 export 'src/hive_mutation_outbox.dart' show HiveMutationOutbox;
 export 'src/hive_store.dart' show HiveStore;

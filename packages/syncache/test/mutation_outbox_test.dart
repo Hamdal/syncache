@@ -44,7 +44,15 @@ class MapOutbox implements MutationOutbox {
 
   @override
   Future<List<PendingMutationRecord>> loadAll() async {
-    final all = records.values.toList()..sort((a, b) => a.seq.compareTo(b.seq));
+    final all = records.values.toList()
+      ..sort((a, b) {
+        // The composite (seq, queuedAt, id) contract.
+        final bySeq = a.seq.compareTo(b.seq);
+        if (bySeq != 0) return bySeq;
+        final byTime = a.queuedAt.compareTo(b.queuedAt);
+        if (byTime != 0) return byTime;
+        return a.id.compareTo(b.id);
+      });
     return all;
   }
 }
@@ -86,6 +94,26 @@ void main() {
           id: 'b', key: 'k', seq: 1, payload: {}, queuedAt: DateTime.now()));
       final all = await outbox.loadAll();
       expect(all.map((r) => r.id), ['b', 'a']);
+    });
+
+    test(
+        'loadAll tie-breaks equal seqs by queuedAt, then id (the '
+        'coalescing crash-window order)', () async {
+      final outbox = MemoryMutationOutbox();
+      final now = DateTime.now();
+      // Same seq (the crash-window shape), different queuedAt: older first.
+      await outbox.save(PendingMutationRecord(
+          id: 'zz', key: 'k', seq: 1, payload: {}, queuedAt: now));
+      await outbox.save(PendingMutationRecord(
+          id: 'aa',
+          key: 'k',
+          seq: 1,
+          payload: {},
+          queuedAt: now.subtract(const Duration(seconds: 2))));
+      // Same seq AND same queuedAt: id decides, deterministically.
+      await outbox.save(PendingMutationRecord(
+          id: 'mm', key: 'k', seq: 1, payload: {}, queuedAt: now));
+      expect((await outbox.loadAll()).map((r) => r.id), ['aa', 'mm', 'zz']);
     });
 
     test('delete and clear remove records', () async {
@@ -132,7 +160,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'rename', 'name': 'optimistic'},
       );
@@ -151,7 +179,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'rename'},
       );
@@ -171,7 +199,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'rename'},
         optimisticSnapshot: 'optimistic-json',
@@ -190,7 +218,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'rename'},
       );
@@ -203,7 +231,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'rename'},
       );
@@ -226,7 +254,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'first',
-          send: (_) => sendCompleter.future,
+          send: (ctx) => sendCompleter.future.then(MutationVerdict.applied),
         ),
         payload: {'op': 'first'},
       );
@@ -239,7 +267,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'second',
-          send: (_) async => 'second-server',
+          send: (ctx) async => MutationVerdict.applied('second-server'),
         ),
         payload: {'op': 'second'},
       );
@@ -286,7 +314,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'rename'},
       );
@@ -306,7 +334,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'optimistic',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'rename'},
       );
@@ -330,7 +358,7 @@ void main() {
           key: 'k',
           mutation: Mutation<String>(
             apply: (_) => 'x',
-            send: (_) async => 'y',
+            send: (ctx) async => MutationVerdict.applied('y'),
           ),
           payload: {'op': 'rename'},
         ),
@@ -351,7 +379,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'x',
-          send: (_) async => 'y',
+          send: (ctx) async => MutationVerdict.applied('y'),
         ),
         payload: {'op': 'rename'},
       );
@@ -385,7 +413,7 @@ void main() {
         key: 'a',
         mutation: Mutation<String>(
           apply: (_) => 'a1',
-          send: (_) async => 'a1-server',
+          send: (ctx) async => MutationVerdict.applied('a1-server'),
         ),
         payload: {'op': 'a', 'n': 1},
       );
@@ -393,7 +421,7 @@ void main() {
         key: 'b',
         mutation: Mutation<String>(
           apply: (_) => 'b1',
-          send: (_) async => 'b1-server',
+          send: (ctx) async => MutationVerdict.applied('b1-server'),
         ),
         payload: {'op': 'b', 'n': 2},
       );
@@ -415,9 +443,9 @@ void main() {
         return Mutation<String>(
           apply: (current) =>
               current.replaceFirst('0', record.payload['n'].toString()),
-          send: (value) async {
-            sends.add(value);
-            return '$value-server';
+          send: (ctx) async {
+            sends.add(ctx.value);
+            return MutationVerdict.applied('${ctx.value}-server');
           },
         );
       });
@@ -428,6 +456,53 @@ void main() {
       expect(sends, ['a1', 'b1']);
       expect(outbox.records, isEmpty,
           reason: 'successful replay deletes records');
+    });
+
+    test(
+        'a legacy (pre-0.7.0) record\'s absent operationId stays null '
+        'through recovery — never a freshly minted id', () async {
+      final store = MemoryStore<String>();
+      final outbox = MapOutbox();
+      // A record persisted by 0.6.0: no operationId field at all.
+      outbox.records['legacy'] = PendingMutationRecord(
+        id: 'legacy',
+        key: 'a',
+        seq: 1,
+        payload: const {'op': 'x'},
+        queuedAt: DateTime.now(),
+      );
+      await store.write(
+        'a',
+        Stored(
+          value: 'cached',
+          meta: Metadata(version: 1, storedAt: DateTime.now()),
+        ),
+      );
+
+      final seenIds = <String?>[];
+      final online = Syncache<String>(
+        store: store,
+        network: FakeNetwork(online: true),
+        outbox: outbox,
+      );
+      addTearDown(online.dispose);
+      await online.recoverPendingMutations((record) async => Mutation<String>(
+            apply: (_) => 'optimistic',
+            send: (ctx) async {
+              seenIds.add(ctx.operationId);
+              return MutationVerdict.applied('ok');
+            },
+          ));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(seenIds, [null],
+          reason: 'MutationSendContext.operationId is documented null for '
+              'pre-0.7.0 records; apps forward the dedupe key only when it '
+              'is non-null — minting one here would send a different UUID '
+              'on every crash-replay and silently break server-side '
+              'dedupe');
+      expect(online.pendingMutationCount, 0,
+          reason: 'the replay succeeded (a null id is not a decode error)');
     });
 
     test(
@@ -449,7 +524,7 @@ void main() {
           key: 'k',
           mutation: Mutation<int>(
             apply: (c) => c + 1,
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
           payload: {'op': 'increment', 'n': i},
           optimisticSnapshot: current + 1,
@@ -470,7 +545,7 @@ void main() {
       final restored = await online.recoverPendingMutations((record) async {
         return Mutation<int>(
           apply: (c) => c + 1,
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         );
       });
       expect(restored, 5);
@@ -495,7 +570,7 @@ void main() {
         key: 'k',
         mutation: Mutation<int>(
           apply: (c) => c + 1,
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
         payload: {'op': 'increment'},
         optimisticSnapshot: 1,
@@ -513,7 +588,9 @@ void main() {
       addTearDown(online.dispose);
 
       final restored = await online.recoverPendingMutations((_) async =>
-          Mutation<int>(apply: (c) => c + 1, send: (v) async => v));
+          Mutation<int>(
+              apply: (c) => c + 1,
+              send: (ctx) async => MutationVerdict.applied(ctx.value)));
 
       expect(restored, 0);
       expect(observer.replayFailed, hasLength(1));
@@ -538,7 +615,7 @@ void main() {
         key: 'k',
         mutation: Mutation<int>(
           apply: (c) => c + 1,
-          send: (v) async => v,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         ),
         payload: {'op': 'increment'},
         optimisticSnapshot: {'v': 1},
@@ -556,7 +633,9 @@ void main() {
       addTearDown(online.dispose);
 
       final restored = await online.recoverPendingMutations((_) async =>
-          Mutation<int>(apply: (c) => c + 1, send: (v) async => v));
+          Mutation<int>(
+              apply: (c) => c + 1,
+              send: (ctx) async => MutationVerdict.applied(ctx.value)));
 
       expect(restored, 0);
       expect(observer.replayFailed, hasLength(1));
@@ -577,7 +656,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (current) => 'count:${int.parse(current.split(':')[1]) + 1}',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'increment'},
       );
@@ -599,7 +678,7 @@ void main() {
             applyCalls++;
             return 'count:${int.parse(current.split(':')[1]) + 1}';
           },
-          send: (value) async => value,
+          send: (ctx) async => MutationVerdict.applied(ctx.value),
         );
       });
       await pumpUntil(() => outbox.records.isEmpty);
@@ -624,7 +703,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'v1',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'unknown'},
       );
@@ -665,7 +744,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'v1',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'x'},
       );
@@ -682,7 +761,9 @@ void main() {
       addTearDown(online.dispose);
 
       final restored = await online.recoverPendingMutations((_) async =>
-          Mutation<String>(apply: (_) => 'v', send: (_) async => 's'));
+          Mutation<String>(
+              apply: (_) => 'v',
+              send: (ctx) async => MutationVerdict.applied('s')));
 
       expect(restored, 0);
       expect(observer.replayFailed, hasLength(1));
@@ -702,7 +783,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'v1',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'x'},
       );
@@ -717,7 +798,7 @@ void main() {
       addTearDown(online.dispose);
       await online.recoverPendingMutations((_) async => Mutation<String>(
             apply: (_) => 'replayed',
-            send: (_) async => 'server',
+            send: (ctx) async => MutationVerdict.applied('server'),
           ));
 
       // Enqueue a brand-new mutation in the new process.
@@ -725,7 +806,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'fresh',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'y'},
       );
@@ -749,7 +830,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'v1',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'x'},
       );
@@ -766,13 +847,13 @@ void main() {
       addTearDown(online.dispose);
       await online.recoverPendingMutations((_) async => Mutation<String>(
             apply: (_) => 'replayed',
-            send: (_) async => 'server',
+            send: (ctx) async => MutationVerdict.applied('server'),
           ));
       await online.mutate(
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'fresh',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'y'},
       );
@@ -796,7 +877,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'v1',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'x'},
       );
@@ -814,7 +895,7 @@ void main() {
 
       await online.recoverPendingMutations((_) async => Mutation<String>(
             apply: (_) => 'v1',
-            send: (_) async => 'server',
+            send: (ctx) async => MutationVerdict.applied('server'),
           ));
       await Future<void>.delayed(Duration.zero);
 
@@ -840,7 +921,7 @@ void main() {
         key: 'k',
         mutation: Mutation<String>(
           apply: (_) => 'v1',
-          send: (_) async => 'server',
+          send: (ctx) async => MutationVerdict.applied('server'),
         ),
         payload: {'op': 'x'},
       );

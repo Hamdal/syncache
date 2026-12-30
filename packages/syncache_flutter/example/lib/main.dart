@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_flutter/syncache_flutter.dart';
 
@@ -131,9 +131,7 @@ class HomePage extends StatelessWidget {
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (_) => SyncacheInspectorScreen<User>(
-                  cache: userCache,
-                ),
+                builder: (_) => SyncacheInspectorScreen<User>(cache: userCache),
               ),
             ),
           ),
@@ -356,8 +354,9 @@ class MultipleCachesExample extends StatelessWidget {
                 );
               }
               return Column(
-                children:
-                    snapshot.data!.map((post) => PostCard(post: post)).toList(),
+                children: snapshot.data!
+                    .map((post) => PostCard(post: post))
+                    .toList(),
               );
             },
           ),
@@ -425,7 +424,8 @@ class _LifecycleDemoState extends State<LifecycleDemo>
   void _addEvent(String event) {
     setState(() {
       final time = DateTime.now();
-      final timeStr = '${time.hour.toString().padLeft(2, '0')}:'
+      final timeStr =
+          '${time.hour.toString().padLeft(2, '0')}:'
           '${time.minute.toString().padLeft(2, '0')}:'
           '${time.second.toString().padLeft(2, '0')}';
       _events.insert(0, '$timeStr $event');
@@ -522,8 +522,8 @@ class _LifecycleDemoState extends State<LifecycleDemo>
                       color: isLifecycle
                           ? Colors.blue[700]
                           : isData
-                              ? Colors.green[700]
-                              : Colors.black87,
+                          ? Colors.green[700]
+                          : Colors.black87,
                     ),
                   );
                 },
@@ -587,8 +587,9 @@ class FakeApi {
     // Simulate network delay
     await Future.delayed(Duration(milliseconds: 500 + _random.nextInt(500)));
 
-    final name =
-        randomize ? _names[_random.nextInt(_names.length)] : 'User $id';
+    final name = randomize
+        ? _names[_random.nextInt(_names.length)]
+        : 'User $id';
 
     return User(
       id: id,
@@ -608,7 +609,8 @@ class FakeApi {
         id: userId * 100 + index,
         userId: userId,
         title: 'Post ${index + 1} by User $userId',
-        body: 'This is the content of post ${index + 1}. '
+        body:
+            'This is the content of post ${index + 1}. '
             'Lorem ipsum dolor sit amet, consectetur adipiscing elit.',
       ),
     );
@@ -630,9 +632,7 @@ class UserCard extends StatelessWidget {
     if (compact) {
       return Card(
         child: ListTile(
-          leading: CircleAvatar(
-            backgroundImage: NetworkImage(user.avatarUrl),
-          ),
+          leading: CircleAvatar(backgroundImage: NetworkImage(user.avatarUrl)),
           title: Text(user.name),
           subtitle: Text(user.email),
         ),
@@ -650,16 +650,12 @@ class UserCard extends StatelessWidget {
               backgroundImage: NetworkImage(user.avatarUrl),
             ),
             const SizedBox(height: 16),
-            Text(
-              user.name,
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
+            Text(user.name, style: Theme.of(context).textTheme.headlineSmall),
             const SizedBox(height: 8),
             Text(
               user.email,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    color: Colors.grey[600],
-                  ),
+              style: Theme.of(context).textTheme.bodyLarge
+                  ?.copyWith(color: Colors.grey[600]),
             ),
             const SizedBox(height: 8),
             Text(
@@ -687,10 +683,7 @@ class PostCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              post.title,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            Text(post.title, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(
               post.body,
@@ -721,10 +714,7 @@ class _ErrorCard extends StatelessWidget {
           children: [
             const Icon(Icons.error_outline, color: Colors.red, size: 48),
             const SizedBox(height: 8),
-            Text(
-              'Error',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            Text('Error', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(
               error.toString(),

@@ -170,7 +170,7 @@ void main() {
           key: 'workspace',
           mutation: Mutation(
             apply: (v) => 'mutated-workspace',
-            send: (v) async => 'mutated-workspace',
+            send: (ctx) async => MutationVerdict.applied('mutated-workspace'),
           ),
         );
         await Future<void>.delayed(Duration(milliseconds: 100));

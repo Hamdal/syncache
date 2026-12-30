@@ -1,5 +1,6 @@
 import 'list_operation.dart';
 import 'mutation.dart';
+import 'mutation_verdict.dart';
 import 'syncache.dart';
 
 /// Extension providing list-specific mutation helpers for [Syncache<List<T>>].
@@ -73,9 +74,9 @@ extension SyncacheListExtension<T> on Syncache<List<T>> {
       key: key,
       mutation: Mutation<List<T>>(
         apply: operation.apply,
-        send: (list) async {
+        send: (ctx) async {
           await send();
-          return list;
+          return MutationVerdict.applied(ctx.value);
         },
       ),
       invalidates: invalidates,
@@ -147,7 +148,8 @@ extension SyncacheListExtension<T> on Syncache<List<T>> {
       key: key,
       mutation: Mutation<List<T>>(
         apply: operation.apply,
-        send: (list) async {
+        send: (ctx) async {
+          final list = ctx.value;
           if (operation is RemoveWhereOperation<T>) {
             // Send one server call per removed item, deduplicated by id so
             // that a repeated id in the list is not deleted twice.
@@ -158,7 +160,7 @@ extension SyncacheListExtension<T> on Syncache<List<T>> {
               if (!sentIds.add(id)) continue;
               await send(item);
             }
-            return list;
+            return MutationVerdict.applied(list);
           }
 
           if (operation is UpdateWhereOperation<T>) {
@@ -182,20 +184,20 @@ extension SyncacheListExtension<T> on Syncache<List<T>> {
 
             if (targetItem == null) {
               // No items matched: nothing to send, list is unchanged.
-              return list;
+              return MutationVerdict.applied(list);
             }
 
             final serverItem = await send(targetItem);
             final optimisticId = idSelector(targetItem);
             final serverId = idSelector(serverItem);
 
-            return list.map((item) {
+            return MutationVerdict.applied(list.map((item) {
               if (idSelector(item) == optimisticId ||
                   idSelector(item) == serverId) {
                 return serverItem;
               }
               return item;
-            }).toList();
+            }).toList());
           }
 
           // Get the item from the operation
@@ -210,13 +212,13 @@ extension SyncacheListExtension<T> on Syncache<List<T>> {
           final serverId = idSelector(serverItem);
 
           // Update the item in the list with server response
-          return list.map((item) {
+          return MutationVerdict.applied(list.map((item) {
             if (idSelector(item) == optimisticId ||
                 idSelector(item) == serverId) {
               return serverItem;
             }
             return item;
-          }).toList();
+          }).toList());
         },
       ),
       invalidates: invalidates,

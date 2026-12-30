@@ -32,17 +32,18 @@ void main() {
       expect(network.isInitialized, isFalse);
     });
 
-    test('is a ReactiveNetwork so Syncache can flush mutations on reconnect',
-        () {
-      final network = FlutterNetwork(connectivity: mockConnectivity);
-      expect(network, isA<ReactiveNetwork>());
-      expect(network.onConnectivityChanged, isA<Stream<bool>>());
-    });
+    test(
+      'is a ReactiveNetwork so Syncache can flush mutations on reconnect',
+      () {
+        final network = FlutterNetwork(connectivity: mockConnectivity);
+        expect(network, isA<ReactiveNetwork>());
+        expect(network.onConnectivityChanged, isA<Stream<bool>>());
+      },
+    );
 
     test('initialize checks current connectivity', () async {
-      when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-        (_) async => [ConnectivityResult.wifi],
-      );
+      when(() => mockConnectivity.checkConnectivity())
+          .thenAnswer((_) async => [ConnectivityResult.wifi]);
 
       final network = FlutterNetwork(connectivity: mockConnectivity);
       await network.initialize();
@@ -55,9 +56,8 @@ void main() {
     });
 
     test('initialize reports offline when no connectivity', () async {
-      when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-        (_) async => [ConnectivityResult.none],
-      );
+      when(() => mockConnectivity.checkConnectivity())
+          .thenAnswer((_) async => [ConnectivityResult.none]);
 
       final network = FlutterNetwork(connectivity: mockConnectivity);
       await network.initialize();
@@ -69,9 +69,8 @@ void main() {
     });
 
     test('initialize is idempotent', () async {
-      when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-        (_) async => [ConnectivityResult.wifi],
-      );
+      when(() => mockConnectivity.checkConnectivity())
+          .thenAnswer((_) async => [ConnectivityResult.wifi]);
 
       final network = FlutterNetwork(connectivity: mockConnectivity);
       await network.initialize();
@@ -124,15 +123,14 @@ void main() {
           .thenAnswer((_) => freshController.stream);
 
       var callCount = 0;
-      when(() => freshMockConnectivity.checkConnectivity()).thenAnswer(
-        (_) async {
-          callCount++;
-          if (callCount == 1) {
-            throw Exception('Network error');
-          }
-          return [ConnectivityResult.wifi];
-        },
-      );
+      when(() => freshMockConnectivity.checkConnectivity())
+          .thenAnswer((_) async {
+            callCount++;
+            if (callCount == 1) {
+              throw Exception('Network error');
+            }
+            return [ConnectivityResult.wifi];
+          });
 
       final network = FlutterNetwork(connectivity: freshMockConnectivity);
 
@@ -183,9 +181,8 @@ void main() {
 
     group('connectivity changes', () {
       test('emits connectivity change after debounce', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.wifi],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.wifi]);
 
         final network = FlutterNetwork(
           connectivity: mockConnectivity,
@@ -210,9 +207,8 @@ void main() {
       });
 
       test('emits reconnection event after debounce', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.none],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.none]);
 
         final network = FlutterNetwork(
           connectivity: mockConnectivity,
@@ -238,9 +234,8 @@ void main() {
       });
 
       test('debounces rapid connectivity changes', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.wifi],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.wifi]);
 
         final network = FlutterNetwork(
           connectivity: mockConnectivity,
@@ -269,9 +264,8 @@ void main() {
       });
 
       test('does not emit when state unchanged', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.wifi],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.wifi]);
 
         final network = FlutterNetwork(
           connectivity: mockConnectivity,
@@ -297,9 +291,8 @@ void main() {
 
     group('dispose', () {
       test('cancels subscription and closes controller', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.wifi],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.wifi]);
 
         final network = FlutterNetwork(connectivity: mockConnectivity);
         await network.initialize();
@@ -318,9 +311,8 @@ void main() {
       });
 
       test('is safe to call multiple times', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.wifi],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.wifi]);
 
         final network = FlutterNetwork(connectivity: mockConnectivity);
         await network.initialize();
@@ -334,9 +326,8 @@ void main() {
 
     group('edge cases', () {
       test('handles ethernet connectivity', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.ethernet],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.ethernet]);
 
         final network = FlutterNetwork(connectivity: mockConnectivity);
         await network.initialize();
@@ -347,9 +338,8 @@ void main() {
       });
 
       test('handles vpn connectivity', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.vpn],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.vpn]);
 
         final network = FlutterNetwork(connectivity: mockConnectivity);
         await network.initialize();
@@ -360,9 +350,8 @@ void main() {
       });
 
       test('handles bluetooth connectivity', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.bluetooth],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.bluetooth]);
 
         final network = FlutterNetwork(connectivity: mockConnectivity);
         await network.initialize();
@@ -373,9 +362,8 @@ void main() {
       });
 
       test('custom debounce duration works', () async {
-        when(() => mockConnectivity.checkConnectivity()).thenAnswer(
-          (_) async => [ConnectivityResult.wifi],
-        );
+        when(() => mockConnectivity.checkConnectivity())
+            .thenAnswer((_) async => [ConnectivityResult.wifi]);
 
         final network = FlutterNetwork(
           connectivity: mockConnectivity,

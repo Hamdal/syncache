@@ -17,6 +17,15 @@ import 'pending_mutation_record.dart';
 class MemoryMutationOutbox implements MutationOutbox {
   final Map<String, PendingMutationRecord> _records = {};
 
+  /// The composite `(seq, queuedAt, id)` order — see [MutationOutbox.loadAll].
+  static int _compositeOrder(PendingMutationRecord a, PendingMutationRecord b) {
+    final bySeq = a.seq.compareTo(b.seq);
+    if (bySeq != 0) return bySeq;
+    final byTime = a.queuedAt.compareTo(b.queuedAt);
+    if (byTime != 0) return byTime;
+    return a.id.compareTo(b.id);
+  }
+
   @override
   Future<void> save(PendingMutationRecord record) async {
     _records[record.id] = record;
@@ -34,8 +43,7 @@ class MemoryMutationOutbox implements MutationOutbox {
 
   @override
   Future<List<PendingMutationRecord>> loadAll() async {
-    final records = _records.values.toList()
-      ..sort((a, b) => a.seq.compareTo(b.seq));
+    final records = _records.values.toList()..sort(_compositeOrder);
     return records;
   }
 }

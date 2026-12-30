@@ -189,6 +189,10 @@ class ScopedSyncache<T> {
   }
 
   /// See [Syncache.mutate] for full documentation.
+  ///
+  /// The [entityKey] is **not** scope-prefixed: entity keys are backend
+  /// identity and coalescing is per backend entity, independent of which
+  /// cache key (and therefore scope) the optimistic value lives under.
   Future<MutationHandle<T>> mutate({
     required String key,
     required Mutation<T> mutation,
@@ -197,6 +201,9 @@ class ScopedSyncache<T> {
     Map<String, Object?>? payload,
     Object? optimisticSnapshot,
     ConflictResolver<T>? conflictResolver,
+    String? operationId,
+    String? entityKey,
+    MutationKind? mutationKind,
   }) {
     final scopedInvalidates = invalidates?.map(_scopedKey).toList();
 
@@ -208,6 +215,9 @@ class ScopedSyncache<T> {
       payload: payload,
       optimisticSnapshot: optimisticSnapshot,
       conflictResolver: conflictResolver,
+      operationId: operationId,
+      entityKey: entityKey,
+      mutationKind: mutationKind,
     );
   }
 
@@ -292,8 +302,16 @@ class ScopedSyncache<T> {
   /// Tracks sync status for ALL scopes.
   Stream<bool> get isSyncedStream => _cache.isSyncedStream;
 
-  /// Clears mutations for ALL scopes.
-  void clearPendingMutations() => _cache.clearPendingMutations();
+  /// Discards **this scope's** pending mutations and deletes their outbox
+  /// records, leaving other scopes untouched. See
+  /// [Syncache.clearScopeMutations] for the semantics and the
+  /// account-switch recipe.
+  Future<int> clearPendingMutations() => _cache.clearScopeMutations(scope);
+
+  /// Clears pending mutations for ALL scopes. Prefer
+  /// [clearPendingMutations] for the per-account/per-session teardown
+  /// shape.
+  void clearAllPendingMutations() => _cache.clearPendingMutations();
 
   /// Removes a pending mutation by id across ALL scopes.
   /// See [Syncache.removePendingMutation].

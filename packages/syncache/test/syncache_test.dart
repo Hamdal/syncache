@@ -434,7 +434,7 @@ void main() {
           key: 'mutate-key',
           mutation: Mutation<String>(
             apply: (value) => 'optimistic-$value',
-            send: (value) => sendCompleter.future,
+            send: (ctx) => sendCompleter.future.then(MutationVerdict.applied),
           ),
         ));
 
@@ -455,7 +455,7 @@ void main() {
             key: 'nonexistent',
             mutation: Mutation<String>(
               apply: (v) => v,
-              send: (v) async => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
             ),
           ),
           throwsA(isA<CacheMissException>()),
@@ -483,7 +483,7 @@ void main() {
           key: 'concurrent-key',
           mutation: Mutation<String>(
             apply: (value) => 'B', // optimistic: A -> B
-            send: (value) => sendCompleter1.future,
+            send: (ctx) => sendCompleter1.future.then(MutationVerdict.applied),
           ),
         ));
 
@@ -498,7 +498,7 @@ void main() {
           key: 'concurrent-key',
           mutation: Mutation<String>(
             apply: (value) => '${value}C', // optimistic: B -> BC
-            send: (value) => sendCompleter2.future,
+            send: (ctx) => sendCompleter2.future.then(MutationVerdict.applied),
           ),
         ));
 
@@ -549,7 +549,7 @@ void main() {
             key: 'toggle-key',
             mutation: Mutation<String>(
               apply: (value) => value == 'ON' ? 'OFF' : 'ON',
-              send: (value) => completer.future,
+              send: (ctx) => completer.future.then(MutationVerdict.applied),
             ),
           ));
 
@@ -613,7 +613,7 @@ void main() {
           key: 'key-1',
           mutation: Mutation<String>(
             apply: (value) => 'B1',
-            send: (value) => completer1.future,
+            send: (ctx) => completer1.future.then(MutationVerdict.applied),
           ),
         ));
 
@@ -624,7 +624,7 @@ void main() {
           key: 'key-2',
           mutation: Mutation<String>(
             apply: (value) => 'B2',
-            send: (value) => completer2.future,
+            send: (ctx) => completer2.future.then(MutationVerdict.applied),
           ),
         ));
 
@@ -675,7 +675,7 @@ void main() {
           key: 'fail-key',
           mutation: Mutation<String>(
             apply: (value) => 'B',
-            send: (value) => failCompleter.future,
+            send: (ctx) => failCompleter.future.then(MutationVerdict.applied),
           ),
         ));
 
@@ -686,7 +686,8 @@ void main() {
           key: 'fail-key',
           mutation: Mutation<String>(
             apply: (value) => '${value}C',
-            send: (value) => successCompleter.future,
+            send: (ctx) =>
+                successCompleter.future.then(MutationVerdict.applied),
           ),
         ));
 
@@ -745,7 +746,7 @@ void main() {
           key: 'watch-concurrent-key',
           mutation: Mutation<String>(
             apply: (value) => 'optimistic1',
-            send: (value) => completer1.future,
+            send: (ctx) => completer1.future.then(MutationVerdict.applied),
           ),
         ));
 
@@ -756,7 +757,7 @@ void main() {
           key: 'watch-concurrent-key',
           mutation: Mutation<String>(
             apply: (value) => 'optimistic2',
-            send: (value) => completer2.future,
+            send: (ctx) => completer2.future.then(MutationVerdict.applied),
           ),
         ));
 
@@ -805,11 +806,12 @@ void main() {
                   key: 'rebase-key',
                   mutation: Mutation<String>(
                     apply: (v) => '${v}C',
-                    send: (v) async => v, // Just echo the value
+                    send: (ctx) async => MutationVerdict.applied(
+                        ctx.value), // Just echo the value
                   ),
                 ));
               }
-              return sendCompleter.future;
+              return MutationVerdict.applied(await sendCompleter.future);
             },
           ),
         ));
@@ -876,7 +878,7 @@ void main() {
             key: 'test',
             mutation: Mutation<String>(
               apply: (v) => v,
-              send: (v) async => v,
+              send: (ctx) async => MutationVerdict.applied(ctx.value),
             ),
           ),
           throwsA(isA<StateError>()),
@@ -938,14 +940,14 @@ void main() {
           key: 'clear-test',
           mutation: Mutation<String>(
             apply: (v) => 'A',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         ));
         unawaited(offlineCache.mutate(
           key: 'clear-test',
           mutation: Mutation<String>(
             apply: (v) => 'B',
-            send: (v) async => v,
+            send: (ctx) async => MutationVerdict.applied(ctx.value),
           ),
         ));
 

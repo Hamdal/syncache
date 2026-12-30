@@ -19,7 +19,7 @@
 ///
 /// See the README for the full setup (dispatcher, platform configuration)
 /// and the background-isolate pattern.
-library syncache_workmanager;
+library;
 
 export 'src/background_flush.dart'
     show

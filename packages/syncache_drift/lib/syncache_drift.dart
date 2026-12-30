@@ -58,7 +58,7 @@
 /// This package never depends on `hive`, `hive_ce`, or `syncache_hive`. It
 /// can be used alongside or instead of `syncache_hive` — backend packages
 /// are independent and mutually exclusive by choice, not by requirement.
-library syncache_drift;
+library;
 
 export 'src/drift_database.dart'
     show

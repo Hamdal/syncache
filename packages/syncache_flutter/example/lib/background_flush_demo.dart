@@ -8,7 +8,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'package:syncache/syncache.dart';
 import 'package:syncache_hive/syncache_hive.dart';
@@ -65,8 +65,10 @@ class NoteApi {
   static Future<Note> rename(Note note) async {
     await Future<void>.delayed(_latency);
     _delivered++;
-    debugPrint('[server] delivered note ${note.id}: "${note.title}" '
-        '(total: $_delivered)');
+    debugPrint(
+      '[server] delivered note ${note.id}: "${note.title}" '
+      '(total: $_delivered)',
+    );
     return note;
   }
 }
@@ -90,8 +92,10 @@ Future<Syncache<Note>> buildNoteCache({Network? network}) async {
   );
   if (kDebugMode) {
     final box = Hive.box<Map<dynamic, dynamic>>('demo_notes_outbox');
-    debugPrint('[note-cache] outbox box at "${box.path}" has '
-        '${box.length} entries');
+    debugPrint(
+      '[note-cache] outbox box at "${box.path}" has '
+      '${box.length} entries',
+    );
   }
   return Syncache<Note>(
     store: store,
@@ -105,11 +109,7 @@ Future<Syncache<Note>> buildNoteCache({Network? network}) async {
     // Surface replay failures in the console — in a background isolate
     // this is the only way to see them.
     observers: [
-      LoggingObserver(
-        prefix: '[note-cache]',
-        log: debugPrint,
-        verbose: false,
-      ),
+      LoggingObserver(prefix: '[note-cache]', log: debugPrint, verbose: false),
     ],
   );
 }
@@ -122,7 +122,8 @@ Future<Mutation<Note>> resolveNoteRecord(PendingMutationRecord record) async {
       return Mutation<Note>(
         apply: (note) =>
             note.copyWith(title: record.payload['title'] as String),
-        send: NoteApi.rename,
+        send: (ctx) async =>
+            MutationVerdict.applied(await NoteApi.rename(ctx.value)),
       );
     default:
       throw UnimplementedError('unknown op ${record.payload['op']}');
@@ -130,13 +131,13 @@ Future<Mutation<Note>> resolveNoteRecord(PendingMutationRecord record) async {
 }
 
 SyncacheBackgroundFlusher buildNoteFlusher() => SyncacheBackgroundFlusher(
-      registrations: [
-        SyncacheBackgroundCacheRegistration<Note>(
-          createCache: buildNoteCache,
-          resolveRecord: resolveNoteRecord,
-        ),
-      ],
-    );
+  registrations: [
+    SyncacheBackgroundCacheRegistration<Note>(
+      createCache: buildNoteCache,
+      resolveRecord: resolveNoteRecord,
+    ),
+  ],
+);
 
 @pragma('vm:entry-point')
 void callbackDispatcher() {
@@ -233,7 +234,8 @@ class _BackgroundFlushDemoState extends State<BackgroundFlushDemo> {
     if (!mounted) return;
     setState(() {
       final time = DateTime.now();
-      final timeStr = '${time.hour.toString().padLeft(2, '0')}:'
+      final timeStr =
+          '${time.hour.toString().padLeft(2, '0')}:'
           '${time.minute.toString().padLeft(2, '0')}:'
           '${time.second.toString().padLeft(2, '0')}';
       _events.insert(0, '$timeStr $message');
@@ -243,9 +245,11 @@ class _BackgroundFlushDemoState extends State<BackgroundFlushDemo> {
 
   Future<void> _toggleAirplaneMode(bool offline) async {
     setState(() => _network.online = !offline);
-    _log(offline
-        ? '[device] airplane mode ON — foreground stops sending'
-        : '[device] airplane mode OFF — foreground flushes again');
+    _log(
+      offline
+          ? '[device] airplane mode ON — foreground stops sending'
+          : '[device] airplane mode OFF — foreground flushes again',
+    );
   }
 
   /// Queues a durable write. With airplane mode on, the mutation stays in
@@ -258,7 +262,8 @@ class _BackgroundFlushDemoState extends State<BackgroundFlushDemo> {
     if (cached == null) return;
 
     _editCounter++;
-    final newTitle = 'Edit #$_editCounter (queued at ${DateTime.now().minute}'
+    final newTitle =
+        'Edit #$_editCounter (queued at ${DateTime.now().minute}'
         ':${DateTime.now().second.toString().padLeft(2, '0')})';
     final optimistic = cached.value.copyWith(title: newTitle);
 
@@ -266,7 +271,8 @@ class _BackgroundFlushDemoState extends State<BackgroundFlushDemo> {
       key: _noteKey,
       mutation: Mutation<Note>(
         apply: (note) => note.copyWith(title: newTitle),
-        send: NoteApi.rename,
+        send: (ctx) async =>
+            MutationVerdict.applied(await NoteApi.rename(ctx.value)),
       ),
       // The payload is what the background isolate's resolveNoteRecord
       // reads; the snapshot is what it sends. Both must be JSON-safe.
@@ -290,11 +296,15 @@ class _BackgroundFlushDemoState extends State<BackgroundFlushDemo> {
         syncacheFlushTaskName,
         initialDelay: const Duration(seconds: 2),
       );
-      _log('[workmanager] one-off flush scheduled — watch the console '
-          'for "[background] task"');
+      _log(
+        '[workmanager] one-off flush scheduled — watch the console '
+        'for "[background] task"',
+      );
     } catch (error) {
-      _log('[workmanager] not supported here: $error — '
-          'use "Flush in-process"');
+      _log(
+        '[workmanager] not supported here: $error — '
+        'use "Flush in-process"',
+      );
     }
   }
 
@@ -406,7 +416,9 @@ class _BackgroundFlushDemoState extends State<BackgroundFlushDemo> {
                     child: Text(
                       event,
                       style: const TextStyle(
-                          fontFamily: 'monospace', fontSize: 12),
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                 ),
