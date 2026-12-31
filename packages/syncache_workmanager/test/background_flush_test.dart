@@ -190,7 +190,7 @@ void main() {
       expect((await outbox.loadAll()).map((r) => r.id), ['mut_1']);
     });
 
-    test('retry exhaustion deletes the record and reports nothing pending',
+    test('without retries, a failed record is deleted when configured so',
         () async {
       final store = MemoryStore<int>();
       final outbox = MemoryMutationOutbox();
@@ -237,6 +237,53 @@ void main() {
         isEmpty,
         reason: 'exhausted records are deleted, not replayed forever',
       );
+    });
+
+    test('an unreachable server keeps the record and ends the pass', () async {
+      final outbox = MemoryMutationOutbox();
+      await outbox.save(
+        PendingMutationRecord(
+          id: 'mut_1',
+          key: 'n:1',
+          seq: 1,
+          payload: const {'op': 'add'},
+          queuedAt: DateTime.now(),
+          optimisticSnapshot: 1,
+        ),
+      );
+      Syncache<int>? closed;
+      final flusher = SyncacheBackgroundFlusher(
+        registrations: [
+          SyncacheBackgroundCacheRegistration<int>(
+            createCache: () async => Syncache<int>(
+              store: MemoryStore<int>(),
+              outbox: outbox,
+              decodeOptimisticSnapshot: (snapshot) => snapshot! as int,
+              mutationRetry: MutationRetryConfig(
+                maxAttempts: 1,
+                delay: (_) => const Duration(milliseconds: 1),
+              ),
+            ),
+            resolveRecord: (record) async => Mutation<int>(
+              apply: (v) => v,
+              send: (_) async => throw Exception('server down'),
+            ),
+            closeStorage: (cache) async => closed = cache,
+          ),
+        ],
+      );
+
+      final report = await flusher.flush();
+
+      expect(report.recovered, 1);
+      expect(report.remaining, 1);
+      expect(
+        report.exhaustedBudget,
+        isFalse,
+        reason: 'waiting for the deadline would achieve nothing',
+      );
+      expect((await outbox.loadAll()).map((r) => r.id), ['mut_1']);
+      expect(closed, isNotNull);
     });
 
     test('hanging sends stop at the time budget and keep the record', () async {
