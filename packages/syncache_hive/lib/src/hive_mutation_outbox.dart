@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:syncache/syncache.dart';
 
+import 'outbox_codec.dart';
+
 /// A Hive-backed [MutationOutbox] for durable offline writes.
 ///
 /// Records live in their **own box** (default name `syncache_outbox`), never
@@ -27,6 +29,9 @@ import 'package:syncache/syncache.dart';
 ///
 /// A corrupted record (e.g. written by a different schema version) is
 /// skipped and reported through [onError] — it never crashes [loadAll].
+///
+/// When a background isolate uses the same box, use
+/// `IsolatedHiveMutationOutbox` in both places instead.
 ///
 /// ## Schema evolution
 ///
@@ -115,22 +120,7 @@ class HiveMutationOutbox implements MutationOutbox {
   @override
   Future<void> save(PendingMutationRecord record) {
     return _withOperation(() async {
-      await _box.put(record.id, {
-        'id': record.id,
-        'key': record.key,
-        'seq': record.seq,
-        'payload': record.payload,
-        'queuedAtMs': record.queuedAt.millisecondsSinceEpoch,
-        // JSON-safe by contract; Hive preserves maps/lists/scalars as-is.
-        if (record.optimisticSnapshot != null)
-          'optimisticSnapshot': record.optimisticSnapshot,
-        // 0.7.0 fields — nulls are written as absent keys so the shape of
-        // pre-0.7.0-style records stays stable across save/decode.
-        if (record.entityKey != null) 'entityKey': record.entityKey,
-        if (record.mutationKind != null)
-          'mutationKind': record.mutationKind!.name,
-        if (record.operationId != null) 'operationId': record.operationId,
-      });
+      await _box.put(record.id, encodeOutboxRecord(record));
     });
   }
 
@@ -152,86 +142,15 @@ class HiveMutationOutbox implements MutationOutbox {
         final raw = _box.get(key);
         if (raw == null) continue;
         try {
-          records.add(_decode(key, raw));
+          records.add(decodeOutboxRecord(raw));
         } catch (e) {
           // Skip corrupted records instead of crashing; report when a
           // callback is installed.
           onError?.call(e);
         }
       }
-      records.sort(_compositeOrder);
+      records.sort(compareOutboxRecords);
       return records;
     });
-  }
-
-  /// The composite `(seq, queuedAt, id)` order — the [MutationOutbox.loadAll]
-  /// contract, matching `MemoryMutationOutbox` in core. `seq` alone is not
-  /// enough: coalesced replacements and hand-restored records can share a
-  /// seq, and the tiebreak must be deterministic across backends.
-  static int _compositeOrder(PendingMutationRecord a, PendingMutationRecord b) {
-    final bySeq = a.seq.compareTo(b.seq);
-    if (bySeq != 0) return bySeq;
-    final byTime = a.queuedAt.compareTo(b.queuedAt);
-    if (byTime != 0) return byTime;
-    return a.id.compareTo(b.id);
-  }
-
-  PendingMutationRecord _decode(dynamic boxKey, Map<dynamic, dynamic> raw) {
-    final id = raw['id'];
-    final key = raw['key'];
-    final seq = raw['seq'];
-    final queuedAtMs = raw['queuedAtMs'];
-    if (id is! String || key is! String || seq is! int) {
-      throw FormatException('Malformed outbox record', raw);
-    }
-    final entityKey = raw['entityKey'];
-    final operationId = raw['operationId'];
-    if (entityKey != null && entityKey is! String) {
-      throw FormatException('Malformed entityKey', raw);
-    }
-    if (operationId != null && operationId is! String) {
-      throw FormatException('Malformed operationId', raw);
-    }
-    final mutationKind = _decodeMutationKind(raw['mutationKind'], raw);
-    // The pairing invariant from `PendingMutationRecord` holds on the
-    // read path too: a record carrying only one half is malformed and
-    // must route through the skip + onError corruption channel — letting
-    // it decode would instead wedge the mutation forever, re-failing on
-    // every recovery with no adapter-level signal.
-    if ((entityKey != null) != (mutationKind != null)) {
-      throw FormatException(
-        'entityKey and mutationKind must be provided together '
-        '(record carries ${entityKey != null ? 'only entityKey' : 'only mutationKind'})',
-        raw,
-      );
-    }
-    return PendingMutationRecord(
-      id: id,
-      key: key,
-      seq: seq,
-      payload: (raw['payload'] as Map?)?.cast<String, Object?>() ?? const {},
-      queuedAt: queuedAtMs is int
-          ? DateTime.fromMillisecondsSinceEpoch(queuedAtMs)
-          : throw FormatException('Malformed queuedAtMs', raw),
-      optimisticSnapshot: raw['optimisticSnapshot'],
-      entityKey: entityKey as String?,
-      mutationKind: mutationKind,
-      operationId: operationId as String?,
-    );
-  }
-
-  /// Decodes the stringified [MutationKind], treating an unknown value as
-  /// corruption — never silently dropping coalescing metadata. Absent keys
-  /// (records written by 0.6.0) decode to null.
-  MutationKind? _decodeMutationKind(Object? name, Map<dynamic, dynamic> raw) {
-    if (name == null) return null;
-    if (name is! String) {
-      throw FormatException('Malformed mutationKind', raw);
-    }
-    final kind = MutationKind.values.asNameMap()[name];
-    if (kind == null) {
-      throw FormatException('Unknown mutationKind: $name', raw);
-    }
-    return kind;
   }
 }

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:hive_ce/hive_ce.dart';
 import 'package:syncache/syncache.dart';
 
+import 'entry_codec.dart';
+
 /// A Hive-backed implementation of [TaggableStore].
 ///
 /// [HiveStore] provides persistent storage using Hive, a fast and
@@ -111,6 +113,7 @@ import 'package:syncache/syncache.dart';
 /// ```
 ///
 /// See also:
+/// - `IsolatedHiveStore` when a background isolate uses the same box
 /// - [TaggableStore] for the tagging interface
 /// - [IterableStore] for key enumeration (expired-entry cleanup)
 /// - [Store] for the base storage interface
@@ -123,6 +126,8 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
 
   /// Converts a value of type [T] to a JSON map.
   final Map<String, dynamic> Function(T value) toJson;
+
+  late final EntryCodec<T> _codec = EntryCodec<T>(fromJson, toJson);
 
   /// Secondary tag index (`tag → keys`), built lazily on the first tag
   /// operation after open and kept in sync on every mutating operation.
@@ -259,8 +264,8 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
       // Preserve tags from any existing entry: a plain write replaces the
       // value but must not detach the key from its tag groups (see the
       // TaggableStore tag lifecycle contract).
-      final existingTags = _extractTags(_box.get(key) ?? const {});
-      final data = _serializeEntry(entry, tags: existingTags);
+      final existingTags = extractTags(_box.get(key) ?? const {});
+      final data = _codec.encode(entry, tags: existingTags);
       await _box.put(key, data);
       _indexRemove(key, existingTags);
       _indexAdd(key, existingTags);
@@ -275,7 +280,7 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
   ) {
     return _withOperation(() async {
       final previousTags = _currentTags(key);
-      final data = _serializeEntry(entry, tags: tags);
+      final data = _codec.encode(entry, tags: tags);
       await _box.put(key, data);
       _indexRemove(key, previousTags);
       _indexAdd(key, tags);
@@ -289,11 +294,13 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
       if (data == null) return null;
 
       try {
-        return _deserializeEntry(data);
+        return _codec.decode(data);
       } catch (e) {
         // If deserialization fails, the data is corrupted or schema changed.
         // Delete the corrupted entry and return null (cache miss).
+        final previousTags = extractTags(data);
         await _box.delete(key);
+        _indexRemove(key, previousTags);
         return null;
       }
     });
@@ -304,7 +311,7 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
     return _withOperation(() async {
       final data = _box.get(key);
       if (data == null) return [];
-      return _extractTags(data);
+      return extractTags(data);
     });
   }
 
@@ -400,7 +407,7 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
   @override
   Future<void> deleteByPattern(String pattern) {
     return _withOperation(() async {
-      final regex = _patternToRegex(pattern);
+      final regex = globToRegExp(pattern);
       // Copy keys to list to avoid concurrent modification issues
       final keysToDelete = _box.keys
           .toList()
@@ -414,7 +421,7 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
   @override
   Future<List<String>> getKeysByPattern(String pattern) {
     return _withOperation(() async {
-      final regex = _patternToRegex(pattern);
+      final regex = globToRegExp(pattern);
       // Copy keys to list to avoid concurrent modification issues
       return _box.keys
           .toList()
@@ -443,7 +450,7 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
       try {
         final data = _box.get(key);
         if (data == null) continue;
-        final tags = _extractTags(data);
+        final tags = extractTags(data);
         for (final tag in tags) {
           index.putIfAbsent(tag, () => <String>{}).add(key as String);
         }
@@ -483,139 +490,12 @@ class HiveStore<T> implements TaggableStore<T>, IterableStore<T> {
   List<String> _currentTags(String key) {
     final data = _box.get(key);
     if (data == null) return const <String>[];
-    return _extractTags(data);
+    return extractTags(data);
   }
 
   /// Deletes multiple keys efficiently using batch delete.
   Future<void> _deleteKeys(List<String> keys) async {
     if (keys.isEmpty) return;
     await _box.deleteAll(keys);
-  }
-
-  /// Extracts tags from a serialized entry.
-  ///
-  /// Returns an empty list if:
-  /// - The 'tags' field is missing or null
-  /// - The 'tags' field contains invalid data
-  List<String> _extractTags(Map<dynamic, dynamic> data) {
-    final tags = data['tags'];
-    if (tags == null) return [];
-    if (tags is! List) return [];
-
-    try {
-      return tags.cast<String>().toList();
-    } catch (e) {
-      // If cast fails (non-string elements), return empty list
-      return [];
-    }
-  }
-
-  // ============================================================
-  // Serialization Helpers
-  // ============================================================
-
-  /// Serializes a [Stored] entry with its tags for storage in Hive.
-  Map<String, dynamic> _serializeEntry(
-    Stored<T> entry, {
-    required List<String> tags,
-  }) {
-    return {
-      'value': toJson(entry.value),
-      'meta': _serializeMetadata(entry.meta),
-      'tags': tags,
-    };
-  }
-
-  /// Deserializes a Hive map back into a [Stored] entry.
-  Stored<T> _deserializeEntry(Map<dynamic, dynamic> data) {
-    final valueJson = _castMap(data['value'] as Map<dynamic, dynamic>);
-    final metaJson = _castMap(data['meta'] as Map<dynamic, dynamic>);
-
-    return Stored<T>(
-      value: fromJson(valueJson),
-      meta: _deserializeMetadata(metaJson),
-    );
-  }
-
-  /// Serializes [Metadata] to a JSON-compatible map.
-  Map<String, dynamic> _serializeMetadata(Metadata meta) {
-    return {
-      'version': meta.version,
-      'storedAt': meta.storedAt.toIso8601String(),
-      if (meta.ttl != null) 'ttlMs': meta.ttl!.inMilliseconds,
-      if (meta.etag != null) 'etag': meta.etag,
-      if (meta.lastModified != null)
-        'lastModified': meta.lastModified!.toIso8601String(),
-    };
-  }
-
-  /// Deserializes a JSON map back into [Metadata].
-  Metadata _deserializeMetadata(Map<String, dynamic> json) {
-    return Metadata(
-      version: json['version'] as int,
-      storedAt: DateTime.parse(json['storedAt'] as String),
-      ttl: json['ttlMs'] != null
-          ? Duration(milliseconds: json['ttlMs'] as int)
-          : null,
-      etag: json['etag'] as String?,
-      lastModified: json['lastModified'] != null
-          ? DateTime.parse(json['lastModified'] as String)
-          : null,
-    );
-  }
-
-  /// Recursively casts a Hive map to a proper Dart `Map<String, dynamic>`.
-  ///
-  /// Hive stores maps as `Map<dynamic, dynamic>`, but JSON serialization
-  /// typically expects `Map<String, dynamic>`. This method performs the
-  /// recursive conversion.
-  Map<String, dynamic> _castMap(Map<dynamic, dynamic> map) {
-    return map.map((key, value) {
-      final castKey = key as String;
-      if (value is Map<dynamic, dynamic>) {
-        return MapEntry(castKey, _castMap(value));
-      } else if (value is List) {
-        return MapEntry(castKey, _castList(value));
-      }
-      return MapEntry(castKey, value);
-    });
-  }
-
-  /// Recursively casts a Hive list to handle nested maps.
-  List<dynamic> _castList(List<dynamic> list) {
-    return list.map((item) {
-      if (item is Map<dynamic, dynamic>) {
-        return _castMap(item);
-      } else if (item is List) {
-        return _castList(item);
-      }
-      return item;
-    }).toList();
-  }
-
-  /// Converts a glob pattern to a RegExp.
-  ///
-  /// Supported wildcards:
-  /// - `*` matches any sequence of characters (including empty)
-  /// - `?` matches exactly one character
-  ///
-  /// All other regex metacharacters are escaped.
-  RegExp _patternToRegex(String pattern) {
-    final escaped = pattern
-        .replaceAll(r'\', r'\\')
-        .replaceAll('.', r'\.')
-        .replaceAll('+', r'\+')
-        .replaceAll('(', r'\(')
-        .replaceAll(')', r'\)')
-        .replaceAll('[', r'\[')
-        .replaceAll(']', r'\]')
-        .replaceAll('{', r'\{')
-        .replaceAll('}', r'\}')
-        .replaceAll('^', r'\^')
-        .replaceAll(r'$', r'\$')
-        .replaceAll('|', r'\|')
-        .replaceAll('*', '.*')
-        .replaceAll('?', '.');
-    return RegExp('^$escaped\$');
   }
 }

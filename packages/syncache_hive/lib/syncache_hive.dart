@@ -49,3 +49,5 @@ library;
 
 export 'src/hive_mutation_outbox.dart' show HiveMutationOutbox;
 export 'src/hive_store.dart' show HiveStore;
+export 'src/isolated_hive_mutation_outbox.dart' show IsolatedHiveMutationOutbox;
+export 'src/isolated_hive_store.dart' show IsolatedHiveStore;
