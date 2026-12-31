@@ -4,15 +4,15 @@
 
 Only the latest published minor release line of each package receives
 security fixes. Pre-1.0 releases (`0.x`) may receive fixes in new minor
-versions rather than patches, following the release strategy in
-`docs/milestones/README.md`.
+versions rather than patches.
 
 | Package | Version |
 |---------|---------|
-| syncache | 0.5.x |
-| syncache_flutter | 0.5.x |
-| syncache_hive | 0.5.x |
-| syncache_drift | 0.5.x |
+| syncache | 0.7.x |
+| syncache_flutter | 0.7.x |
+| syncache_hive | 0.7.x |
+| syncache_drift | 0.7.x |
+| syncache_workmanager | 0.1.x |
 
 ## Reporting a vulnerability
 

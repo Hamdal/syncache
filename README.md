@@ -32,7 +32,7 @@ An offline-first cache and sync engine for Dart and Flutter applications.
 
 ```yaml
 dependencies:
-  syncache: ^0.7.0
+  syncache: ^0.7.1
 ```
 
 ```dart
@@ -54,8 +54,8 @@ userEntry.watch().listen((user) => print('updated: ${user.name}'));
 
 ```yaml
 dependencies:
-  syncache: ^0.7.0
-  syncache_flutter: ^0.7.0
+  syncache: ^0.7.1
+  syncache_flutter: ^0.7.1
 ```
 
 ```dart
@@ -81,8 +81,8 @@ CacheBuilder<User>(
 
 ```yaml
 dependencies:
-  syncache: ^0.7.0
-  syncache_hive: ^0.7.0
+  syncache: ^0.7.1
+  syncache_hive: ^0.7.1
   hive_ce: ^2.20.2
 ```
 
@@ -137,7 +137,7 @@ sync even when the process is gone.
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) — melos bootstrap, test commands, and
-the milestone workflow. Every README code sample in this repo is mechanically
+the pull request checklist. Every README code sample in this repo is mechanically
 validated (`dart run tool/validate_readme_samples.dart`).
 
 ## License
