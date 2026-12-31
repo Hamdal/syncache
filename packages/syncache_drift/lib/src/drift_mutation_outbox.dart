@@ -20,9 +20,9 @@ import 'drift_database.dart';
 /// [PendingMutationRecord.optimisticSnapshot] parity to the Hive outbox —
 /// exact-replay after process death.
 ///
-/// Since 0.7.0, rows also persist the keyed-coalescing and replay-safety
-/// fields (`entityKey`, `mutationKind`, `operationId`); see
-/// [SyncacheDriftDatabase.migration] for the v1 → v2 back-compat story.
+/// Rows also persist the keyed-coalescing, replay-safety, and invalidation
+/// fields of a record; see [SyncacheDriftDatabase.migration] for how older
+/// databases are upgraded.
 ///
 /// ## Example
 ///
@@ -137,6 +137,8 @@ class DriftMutationOutbox implements MutationOutbox {
               entityKey: Value(record.entityKey),
               mutationKind: Value(record.mutationKind?.name),
               operationId: Value(record.operationId),
+              invalidates: Value(_encodeStrings(record.invalidates)),
+              invalidateTags: Value(_encodeStrings(record.invalidateTags)),
             ),
           );
     });
@@ -186,8 +188,8 @@ class DriftMutationOutbox implements MutationOutbox {
   /// Decodes a row into a [PendingMutationRecord], throwing on malformed
   /// JSON payloads, an unknown [MutationKind] name, or a broken
   /// `entityKey`/`mutationKind` pairing so [loadAll] can treat the row as
-  /// corrupted. Null new-field columns (rows written by 0.6.0, before the
-  /// v2 migration added them) decode to null.
+  /// corrupted. Columns that were added after a row was written decode to
+  /// null.
   PendingMutationRecord _decode(MutationOutboxRecord row) {
     final mutationKind = row.mutationKind == null
         ? null
@@ -215,7 +217,23 @@ class DriftMutationOutbox implements MutationOutbox {
       entityKey: row.entityKey,
       mutationKind: mutationKind,
       operationId: row.operationId,
+      invalidates: _decodeStrings(row.invalidates),
+      invalidateTags: _decodeStrings(row.invalidateTags),
     );
+  }
+
+  static String? _encodeStrings(List<String>? list) =>
+      list == null ? null : jsonEncode(list);
+
+  /// Decodes a JSON array of strings, throwing on anything else so callers
+  /// can treat the row as corrupted.
+  static List<String>? _decodeStrings(String? raw) {
+    if (raw == null) return null;
+    final decoded = jsonDecode(raw);
+    if (decoded is! List || decoded.any((item) => item is! String)) {
+      throw const FormatException('Expected a JSON array of strings');
+    }
+    return decoded.cast<String>();
   }
 
   /// Decodes the stringified [MutationKind], treating an unknown value as

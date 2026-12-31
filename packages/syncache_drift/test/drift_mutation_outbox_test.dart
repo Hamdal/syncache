@@ -257,7 +257,65 @@ void main() {
         expect(all[2].operationId, isNull);
       });
 
-      test('v1 (0.6.0) database migrates to v2; old rows replay with nulls',
+      test('a v2 (0.7) database gains the invalidation columns', () async {
+        final path = pathFor('migration_v2_v3');
+        final old = SyncacheDriftDatabase.openFile(path);
+        for (final column in ['invalidates', 'invalidate_tags']) {
+          await old.customStatement(
+            'ALTER TABLE mutation_outbox DROP COLUMN $column',
+          );
+        }
+        await old.customStatement(
+          'INSERT INTO mutation_outbox '
+          '(id, key, seq, payload, queued_at, entity_key, mutation_kind, '
+          "operation_id) VALUES ('old', 'k', 1, '{}', 1, 'e', 'upsert', 'op')",
+        );
+        await old.customStatement('PRAGMA user_version = 2');
+        await old.close();
+
+        final outbox = DriftMutationOutbox(
+          db: SyncacheDriftDatabase.openFile(path),
+        );
+        await outbox.save(
+          PendingMutationRecord(
+            id: 'new',
+            key: 'k',
+            seq: 2,
+            payload: const {},
+            queuedAt: DateTime.fromMillisecondsSinceEpoch(2),
+            invalidates: const ['list:*', 'x'],
+            invalidateTags: const ['t'],
+          ),
+        );
+        await outbox.close();
+
+        final reopened = DriftMutationOutbox(
+          db: SyncacheDriftDatabase.openFile(path),
+        );
+        addTearDown(reopened.close);
+        final [first, second] = await reopened.loadAll();
+        expect(first.operationId, 'op');
+        expect(first.invalidates, isNull);
+        expect(first.invalidateTags, isNull);
+        expect(second.invalidates, ['list:*', 'x']);
+        expect(second.invalidateTags, ['t']);
+      });
+
+      test('malformed invalidations are reported via onError', () async {
+        final errors = <Object>[];
+        final db = SyncacheDriftDatabase.inMemory();
+        final outbox = DriftMutationOutbox(db: db, onError: errors.add);
+        addTearDown(outbox.close);
+        await db.customStatement(
+          'INSERT INTO mutation_outbox '
+          '(id, key, seq, payload, queued_at, invalidates) '
+          "VALUES ('bad', 'k', 1, '{}', 1, '[1]')",
+        );
+        expect(await outbox.loadAll(), isEmpty);
+        expect(errors.single, isA<FormatException>());
+      });
+
+      test('v1 (0.6.0) database migrates; old rows replay with nulls',
           () async {
         final path = pathFor('migration_v1_v2');
 
