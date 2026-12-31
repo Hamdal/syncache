@@ -80,6 +80,19 @@ class PendingMutationRecord {
   /// replays and retries dedupe server-side.
   final String? operationId;
 
+  /// Cache keys or glob patterns to invalidate once the server confirms the
+  /// mutation, as passed to `mutate(invalidates: ...)`. Keys of a scoped
+  /// cache are stored with their scope prefix.
+  ///
+  /// Null when there are none, and for records persisted before these fields
+  /// existed.
+  final List<String>? invalidates;
+
+  /// Tags to invalidate once the server confirms the mutation, as passed to
+  /// `mutate(invalidateTags: ...)`. Null under the same conditions as
+  /// [invalidates].
+  final List<String>? invalidateTags;
+
   /// Creates a pending mutation record.
   ///
   /// The new (0.7.0) parameters are optional so decoders written before
@@ -102,6 +115,8 @@ class PendingMutationRecord {
     this.entityKey,
     this.mutationKind,
     this.operationId,
+    this.invalidates,
+    this.invalidateTags,
   });
 
   @override

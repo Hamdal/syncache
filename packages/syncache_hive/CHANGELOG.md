@@ -1,3 +1,10 @@
+## Unreleased
+
+### Added
+
+- Outbox records keep the invalidations of a write. Records written by older
+  versions stay readable.
+
 ## 0.7.1
 
 ### Added

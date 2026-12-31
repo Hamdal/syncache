@@ -652,6 +652,18 @@ class $MutationOutboxEntriesTable extends MutationOutboxEntries
   late final GeneratedColumn<String> operationId = GeneratedColumn<String>(
       'operation_id', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _invalidatesMeta =
+      const VerificationMeta('invalidates');
+  @override
+  late final GeneratedColumn<String> invalidates = GeneratedColumn<String>(
+      'invalidates', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _invalidateTagsMeta =
+      const VerificationMeta('invalidateTags');
+  @override
+  late final GeneratedColumn<String> invalidateTags = GeneratedColumn<String>(
+      'invalidate_tags', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -662,7 +674,9 @@ class $MutationOutboxEntriesTable extends MutationOutboxEntries
         optimisticSnapshot,
         entityKey,
         mutationKind,
-        operationId
+        operationId,
+        invalidates,
+        invalidateTags
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -726,6 +740,18 @@ class $MutationOutboxEntriesTable extends MutationOutboxEntries
           operationId.isAcceptableOrUnknown(
               data['operation_id']!, _operationIdMeta));
     }
+    if (data.containsKey('invalidates')) {
+      context.handle(
+          _invalidatesMeta,
+          invalidates.isAcceptableOrUnknown(
+              data['invalidates']!, _invalidatesMeta));
+    }
+    if (data.containsKey('invalidate_tags')) {
+      context.handle(
+          _invalidateTagsMeta,
+          invalidateTags.isAcceptableOrUnknown(
+              data['invalidate_tags']!, _invalidateTagsMeta));
+    }
     return context;
   }
 
@@ -753,6 +779,10 @@ class $MutationOutboxEntriesTable extends MutationOutboxEntries
           .read(DriftSqlType.string, data['${effectivePrefix}mutation_kind']),
       operationId: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}operation_id']),
+      invalidates: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}invalidates']),
+      invalidateTags: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}invalidate_tags']),
     );
   }
 
@@ -802,6 +832,14 @@ class MutationOutboxRecord extends DataClass
   /// Stable idempotency key persisted so retries and crash-replay keep the
   /// identical id; `null` for rows persisted by 0.6.0.
   final String? operationId;
+
+  /// JSON array of keys and patterns to invalidate once the server confirms
+  /// the mutation, or `null` when there are none.
+  final String? invalidates;
+
+  /// JSON array of tags to invalidate once the server confirms the mutation,
+  /// or `null` when there are none.
+  final String? invalidateTags;
   const MutationOutboxRecord(
       {required this.id,
       required this.key,
@@ -811,7 +849,9 @@ class MutationOutboxRecord extends DataClass
       this.optimisticSnapshot,
       this.entityKey,
       this.mutationKind,
-      this.operationId});
+      this.operationId,
+      this.invalidates,
+      this.invalidateTags});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -831,6 +871,12 @@ class MutationOutboxRecord extends DataClass
     }
     if (!nullToAbsent || operationId != null) {
       map['operation_id'] = Variable<String>(operationId);
+    }
+    if (!nullToAbsent || invalidates != null) {
+      map['invalidates'] = Variable<String>(invalidates);
+    }
+    if (!nullToAbsent || invalidateTags != null) {
+      map['invalidate_tags'] = Variable<String>(invalidateTags);
     }
     return map;
   }
@@ -854,6 +900,12 @@ class MutationOutboxRecord extends DataClass
       operationId: operationId == null && nullToAbsent
           ? const Value.absent()
           : Value(operationId),
+      invalidates: invalidates == null && nullToAbsent
+          ? const Value.absent()
+          : Value(invalidates),
+      invalidateTags: invalidateTags == null && nullToAbsent
+          ? const Value.absent()
+          : Value(invalidateTags),
     );
   }
 
@@ -871,6 +923,8 @@ class MutationOutboxRecord extends DataClass
       entityKey: serializer.fromJson<String?>(json['entityKey']),
       mutationKind: serializer.fromJson<String?>(json['mutationKind']),
       operationId: serializer.fromJson<String?>(json['operationId']),
+      invalidates: serializer.fromJson<String?>(json['invalidates']),
+      invalidateTags: serializer.fromJson<String?>(json['invalidateTags']),
     );
   }
   @override
@@ -886,6 +940,8 @@ class MutationOutboxRecord extends DataClass
       'entityKey': serializer.toJson<String?>(entityKey),
       'mutationKind': serializer.toJson<String?>(mutationKind),
       'operationId': serializer.toJson<String?>(operationId),
+      'invalidates': serializer.toJson<String?>(invalidates),
+      'invalidateTags': serializer.toJson<String?>(invalidateTags),
     };
   }
 
@@ -898,7 +954,9 @@ class MutationOutboxRecord extends DataClass
           Value<String?> optimisticSnapshot = const Value.absent(),
           Value<String?> entityKey = const Value.absent(),
           Value<String?> mutationKind = const Value.absent(),
-          Value<String?> operationId = const Value.absent()}) =>
+          Value<String?> operationId = const Value.absent(),
+          Value<String?> invalidates = const Value.absent(),
+          Value<String?> invalidateTags = const Value.absent()}) =>
       MutationOutboxRecord(
         id: id ?? this.id,
         key: key ?? this.key,
@@ -912,6 +970,9 @@ class MutationOutboxRecord extends DataClass
         mutationKind:
             mutationKind.present ? mutationKind.value : this.mutationKind,
         operationId: operationId.present ? operationId.value : this.operationId,
+        invalidates: invalidates.present ? invalidates.value : this.invalidates,
+        invalidateTags:
+            invalidateTags.present ? invalidateTags.value : this.invalidateTags,
       );
   MutationOutboxRecord copyWithCompanion(MutationOutboxEntriesCompanion data) {
     return MutationOutboxRecord(
@@ -929,6 +990,11 @@ class MutationOutboxRecord extends DataClass
           : this.mutationKind,
       operationId:
           data.operationId.present ? data.operationId.value : this.operationId,
+      invalidates:
+          data.invalidates.present ? data.invalidates.value : this.invalidates,
+      invalidateTags: data.invalidateTags.present
+          ? data.invalidateTags.value
+          : this.invalidateTags,
     );
   }
 
@@ -943,14 +1009,26 @@ class MutationOutboxRecord extends DataClass
           ..write('optimisticSnapshot: $optimisticSnapshot, ')
           ..write('entityKey: $entityKey, ')
           ..write('mutationKind: $mutationKind, ')
-          ..write('operationId: $operationId')
+          ..write('operationId: $operationId, ')
+          ..write('invalidates: $invalidates, ')
+          ..write('invalidateTags: $invalidateTags')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, key, seq, payload, queuedAt,
-      optimisticSnapshot, entityKey, mutationKind, operationId);
+  int get hashCode => Object.hash(
+      id,
+      key,
+      seq,
+      payload,
+      queuedAt,
+      optimisticSnapshot,
+      entityKey,
+      mutationKind,
+      operationId,
+      invalidates,
+      invalidateTags);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -963,7 +1041,9 @@ class MutationOutboxRecord extends DataClass
           other.optimisticSnapshot == this.optimisticSnapshot &&
           other.entityKey == this.entityKey &&
           other.mutationKind == this.mutationKind &&
-          other.operationId == this.operationId);
+          other.operationId == this.operationId &&
+          other.invalidates == this.invalidates &&
+          other.invalidateTags == this.invalidateTags);
 }
 
 class MutationOutboxEntriesCompanion
@@ -977,6 +1057,8 @@ class MutationOutboxEntriesCompanion
   final Value<String?> entityKey;
   final Value<String?> mutationKind;
   final Value<String?> operationId;
+  final Value<String?> invalidates;
+  final Value<String?> invalidateTags;
   final Value<int> rowid;
   const MutationOutboxEntriesCompanion({
     this.id = const Value.absent(),
@@ -988,6 +1070,8 @@ class MutationOutboxEntriesCompanion
     this.entityKey = const Value.absent(),
     this.mutationKind = const Value.absent(),
     this.operationId = const Value.absent(),
+    this.invalidates = const Value.absent(),
+    this.invalidateTags = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   MutationOutboxEntriesCompanion.insert({
@@ -1000,6 +1084,8 @@ class MutationOutboxEntriesCompanion
     this.entityKey = const Value.absent(),
     this.mutationKind = const Value.absent(),
     this.operationId = const Value.absent(),
+    this.invalidates = const Value.absent(),
+    this.invalidateTags = const Value.absent(),
     this.rowid = const Value.absent(),
   })  : id = Value(id),
         key = Value(key),
@@ -1016,6 +1102,8 @@ class MutationOutboxEntriesCompanion
     Expression<String>? entityKey,
     Expression<String>? mutationKind,
     Expression<String>? operationId,
+    Expression<String>? invalidates,
+    Expression<String>? invalidateTags,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1028,6 +1116,8 @@ class MutationOutboxEntriesCompanion
       if (entityKey != null) 'entity_key': entityKey,
       if (mutationKind != null) 'mutation_kind': mutationKind,
       if (operationId != null) 'operation_id': operationId,
+      if (invalidates != null) 'invalidates': invalidates,
+      if (invalidateTags != null) 'invalidate_tags': invalidateTags,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1042,6 +1132,8 @@ class MutationOutboxEntriesCompanion
       Value<String?>? entityKey,
       Value<String?>? mutationKind,
       Value<String?>? operationId,
+      Value<String?>? invalidates,
+      Value<String?>? invalidateTags,
       Value<int>? rowid}) {
     return MutationOutboxEntriesCompanion(
       id: id ?? this.id,
@@ -1053,6 +1145,8 @@ class MutationOutboxEntriesCompanion
       entityKey: entityKey ?? this.entityKey,
       mutationKind: mutationKind ?? this.mutationKind,
       operationId: operationId ?? this.operationId,
+      invalidates: invalidates ?? this.invalidates,
+      invalidateTags: invalidateTags ?? this.invalidateTags,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1087,6 +1181,12 @@ class MutationOutboxEntriesCompanion
     if (operationId.present) {
       map['operation_id'] = Variable<String>(operationId.value);
     }
+    if (invalidates.present) {
+      map['invalidates'] = Variable<String>(invalidates.value);
+    }
+    if (invalidateTags.present) {
+      map['invalidate_tags'] = Variable<String>(invalidateTags.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1105,6 +1205,8 @@ class MutationOutboxEntriesCompanion
           ..write('entityKey: $entityKey, ')
           ..write('mutationKind: $mutationKind, ')
           ..write('operationId: $operationId, ')
+          ..write('invalidates: $invalidates, ')
+          ..write('invalidateTags: $invalidateTags, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1487,6 +1589,8 @@ typedef $$MutationOutboxEntriesTableCreateCompanionBuilder
   Value<String?> entityKey,
   Value<String?> mutationKind,
   Value<String?> operationId,
+  Value<String?> invalidates,
+  Value<String?> invalidateTags,
   Value<int> rowid,
 });
 typedef $$MutationOutboxEntriesTableUpdateCompanionBuilder
@@ -1500,6 +1604,8 @@ typedef $$MutationOutboxEntriesTableUpdateCompanionBuilder
   Value<String?> entityKey,
   Value<String?> mutationKind,
   Value<String?> operationId,
+  Value<String?> invalidates,
+  Value<String?> invalidateTags,
   Value<int> rowid,
 });
 
@@ -1539,6 +1645,13 @@ class $$MutationOutboxEntriesTableFilterComposer
 
   ColumnFilters<String> get operationId => $composableBuilder(
       column: $table.operationId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get invalidates => $composableBuilder(
+      column: $table.invalidates, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get invalidateTags => $composableBuilder(
+      column: $table.invalidateTags,
+      builder: (column) => ColumnFilters(column));
 }
 
 class $$MutationOutboxEntriesTableOrderingComposer
@@ -1578,6 +1691,13 @@ class $$MutationOutboxEntriesTableOrderingComposer
 
   ColumnOrderings<String> get operationId => $composableBuilder(
       column: $table.operationId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get invalidates => $composableBuilder(
+      column: $table.invalidates, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get invalidateTags => $composableBuilder(
+      column: $table.invalidateTags,
+      builder: (column) => ColumnOrderings(column));
 }
 
 class $$MutationOutboxEntriesTableAnnotationComposer
@@ -1615,6 +1735,12 @@ class $$MutationOutboxEntriesTableAnnotationComposer
 
   GeneratedColumn<String> get operationId => $composableBuilder(
       column: $table.operationId, builder: (column) => column);
+
+  GeneratedColumn<String> get invalidates => $composableBuilder(
+      column: $table.invalidates, builder: (column) => column);
+
+  GeneratedColumn<String> get invalidateTags => $composableBuilder(
+      column: $table.invalidateTags, builder: (column) => column);
 }
 
 class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
@@ -1657,6 +1783,8 @@ class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
             Value<String?> entityKey = const Value.absent(),
             Value<String?> mutationKind = const Value.absent(),
             Value<String?> operationId = const Value.absent(),
+            Value<String?> invalidates = const Value.absent(),
+            Value<String?> invalidateTags = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               MutationOutboxEntriesCompanion(
@@ -1669,6 +1797,8 @@ class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
             entityKey: entityKey,
             mutationKind: mutationKind,
             operationId: operationId,
+            invalidates: invalidates,
+            invalidateTags: invalidateTags,
             rowid: rowid,
           ),
           createCompanionCallback: ({
@@ -1681,6 +1811,8 @@ class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
             Value<String?> entityKey = const Value.absent(),
             Value<String?> mutationKind = const Value.absent(),
             Value<String?> operationId = const Value.absent(),
+            Value<String?> invalidates = const Value.absent(),
+            Value<String?> invalidateTags = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               MutationOutboxEntriesCompanion.insert(
@@ -1693,6 +1825,8 @@ class $$MutationOutboxEntriesTableTableManager extends RootTableManager<
             entityKey: entityKey,
             mutationKind: mutationKind,
             operationId: operationId,
+            invalidates: invalidates,
+            invalidateTags: invalidateTags,
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0

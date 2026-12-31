@@ -16,6 +16,9 @@ Map<String, Object?> encodeOutboxRecord(PendingMutationRecord record) => {
       if (record.mutationKind != null)
         'mutationKind': record.mutationKind!.name,
       if (record.operationId != null) 'operationId': record.operationId,
+      if (record.invalidates != null) 'invalidates': record.invalidates,
+      if (record.invalidateTags != null)
+        'invalidateTags': record.invalidateTags,
     };
 
 /// The composite `(seq, queuedAt, id)` order — the [MutationOutbox.loadAll]
@@ -72,7 +75,26 @@ PendingMutationRecord decodeOutboxRecord(Map<dynamic, dynamic> raw) {
     entityKey: entityKey as String?,
     mutationKind: mutationKind,
     operationId: operationId as String?,
+    invalidates: _decodeStrings(raw['invalidates'], 'invalidates', raw),
+    invalidateTags: _decodeStrings(
+      raw['invalidateTags'],
+      'invalidateTags',
+      raw,
+    ),
   );
+}
+
+/// Decodes an optional list of strings; absent keys decode to null.
+List<String>? _decodeStrings(
+  Object? value,
+  String field,
+  Map<dynamic, dynamic> raw,
+) {
+  if (value == null) return null;
+  if (value is! List || value.any((item) => item is! String)) {
+    throw FormatException('Malformed $field', raw);
+  }
+  return value.cast<String>();
 }
 
 /// Decodes the stringified [MutationKind], treating an unknown value as

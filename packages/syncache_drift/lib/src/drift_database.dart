@@ -112,6 +112,14 @@ class MutationOutboxEntries extends Table {
   /// identical id; `null` for rows persisted by 0.6.0.
   TextColumn get operationId => text().nullable()();
 
+  /// JSON array of keys and patterns to invalidate once the server confirms
+  /// the mutation, or `null` when there are none.
+  TextColumn get invalidates => text().nullable()();
+
+  /// JSON array of tags to invalidate once the server confirms the mutation,
+  /// or `null` when there are none.
+  TextColumn get invalidateTags => text().nullable()();
+
   @override
   String get tableName => 'mutation_outbox';
 
@@ -174,10 +182,9 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
   /// log, so SQLite keeps `-wal` and `-shm` files next to it; close the
   /// database before copying the file.
   ///
-  /// A database written by a 0.6.0 release (schema v1) upgrades in place:
-  /// the three nullable outbox columns are added with `ALTER TABLE`, so
-  /// existing rows keep replaying with all new fields null. See
-  /// [migration].
+  /// A database written by an older release upgrades in place: the missing
+  /// nullable outbox columns are added with `ALTER TABLE`, so existing rows
+  /// keep replaying with all new fields null. See [migration].
   SyncacheDriftDatabase.openFile(String path) : super(_openLazyFile(path));
 
   /// Creates an in-memory database (primarily useful for tests).
@@ -199,61 +206,87 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
   /// with "database is locked".
   static DatabaseSetup get _configure => (db) {
         db.execute('PRAGMA busy_timeout = 10000');
-        db.execute('PRAGMA journal_mode = WAL');
+        // Switching a file to WAL does not honor the busy timeout when
+        // another connection is opening it too, so wait here. This runs on
+        // the database's own isolate and blocks nothing else.
+        final waited = Stopwatch()..start();
+        while (true) {
+          try {
+            db.execute('PRAGMA journal_mode = WAL');
+            return;
+          } on SqliteException catch (error) {
+            const busy = 5;
+            if (error.resultCode != busy ||
+                waited.elapsed > const Duration(seconds: 10)) {
+              rethrow;
+            }
+            sleep(const Duration(milliseconds: 10));
+          }
+        }
       };
 
-  /// In-place schema evolution. v1 (0.6.0) → v2 (0.7.0): the `mutation_outbox`
-  /// table gains the nullable `entity_key`, `mutation_kind`, and `operation_id`
-  /// columns. `ADD COLUMN` never touches existing rows — a record persisted
-  /// by 0.6.0 reads back with all new fields null and keeps replaying
-  /// unchanged.
+  /// Creates the schema, or upgrades an older one in place.
   ///
-  /// The adds are **idempotent**: drift does not wrap `onUpgrade` in a
-  /// transaction on every platform, so a process killed between the ALTERs
-  /// leaves the file at `user_version = 1` with some columns already
-  /// present. A blind re-run would then die on `duplicate column name` on
-  /// every subsequent launch — bricking the database that backs both the
-  /// cache and the outbox. Each column is therefore added only when
-  /// `PRAGMA table_info` says it is missing; an interrupted migration
-  /// resumes where it stopped.
+  /// v2 (0.7.0) added `entity_key`, `mutation_kind`, and `operation_id` to
+  /// `mutation_outbox`; v3 added `invalidates` and `invalidate_tags`. All are
+  /// nullable, and `ADD COLUMN` never touches existing rows, so older records
+  /// read back with those fields null and keep replaying.
+  ///
+  /// Every step is **idempotent**. A process killed halfway leaves some steps
+  /// done and the old `user_version` in place, and an app and its background
+  /// isolate may open the file at the same moment and both do the work. In
+  /// either case failing on "already exists" would make the database
+  /// unusable, so steps that are already done are skipped.
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        onUpgrade: (m, from, to) async {
-          if (from < 2) {
-            final existing = await _existingOutboxColumns();
-            Future<void> addIfAbsent(
-              String name,
-              GeneratedColumn column,
-            ) async {
-              if (!existing.contains(name)) {
-                await m.addColumn(mutationOutboxEntries, column);
-              }
+        onCreate: (m) async {
+          for (final entity in allSchemaEntities) {
+            if (entity is TableInfo) {
+              await m.createTable(entity);
+            } else if (entity is Index) {
+              await customStatement(
+                entity.createStatementsByDialect[SqlDialect.sqlite]!
+                    .replaceFirst(
+                  'CREATE INDEX',
+                  'CREATE INDEX IF NOT EXISTS',
+                ),
+              );
+            } else {
+              await m.create(entity);
             }
-
-            await addIfAbsent(
-              'entity_key',
-              mutationOutboxEntries.entityKey,
-            );
-            await addIfAbsent(
-              'mutation_kind',
-              mutationOutboxEntries.mutationKind,
-            );
-            await addIfAbsent(
-              'operation_id',
-              mutationOutboxEntries.operationId,
-            );
+          }
+        },
+        onUpgrade: (m, from, to) async {
+          final outbox = mutationOutboxEntries;
+          if (from < 2) {
+            await _addOutboxColumn(m, outbox.entityKey);
+            await _addOutboxColumn(m, outbox.mutationKind);
+            await _addOutboxColumn(m, outbox.operationId);
+          }
+          if (from < 3) {
+            await _addOutboxColumn(m, outbox.invalidates);
+            await _addOutboxColumn(m, outbox.invalidateTags);
           }
         },
       );
 
-  /// Column names currently present on the `mutation_outbox` table, read
-  /// via `PRAGMA table_info` so migration state is probed from the file
-  /// itself rather than assumed.
-  Future<Set<String>> _existingOutboxColumns() async {
+  Future<void> _addOutboxColumn(Migrator m, GeneratedColumn column) async {
+    if (await _hasOutboxColumn(column.name)) return;
+    try {
+      await m.addColumn(mutationOutboxEntries, column);
+    } catch (_) {
+      // Another connection may have added it since the check.
+      if (!await _hasOutboxColumn(column.name)) rethrow;
+    }
+  }
+
+  /// Whether the file has the column, read from the file itself instead of
+  /// assumed from its version.
+  Future<bool> _hasOutboxColumn(String name) async {
     final rows = await customSelect('PRAGMA table_info(mutation_outbox)').get();
-    return rows.map((row) => row.data['name']).whereType<String>().toSet();
+    return rows.any((row) => row.data['name'] == name);
   }
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 }

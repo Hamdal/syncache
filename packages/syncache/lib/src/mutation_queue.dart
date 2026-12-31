@@ -179,12 +179,16 @@ class PendingMutation<T> {
     String? entityKey,
     MutationKind? mutationKind,
     String? operationId,
+    List<String>? invalidates,
+    List<String>? invalidateTags,
     int seq = 0,
     String? id,
   }) : this._construct(
           key: key,
           mutation: mutation,
           optimisticValue: optimisticValue,
+          invalidates: invalidates,
+          invalidateTags: invalidateTags,
           payload: payload,
           optimisticSnapshot: optimisticSnapshot,
           entityKey: entityKey,
@@ -267,9 +271,14 @@ class PendingMutation<T> {
       entityKey: entityKey,
       mutationKind: mutationKind,
       operationId: operationId,
+      invalidates: _nonEmpty(invalidates),
+      invalidateTags: _nonEmpty(invalidateTags),
     );
   }
 }
+
+List<String>? _nonEmpty(List<String>? list) =>
+    list == null || list.isEmpty ? null : List.unmodifiable(list);
 
 typedef InvalidationCallback = Future<void> Function(
     List<String>? patterns, List<String>? tags);
@@ -869,6 +878,8 @@ class MutationQueue<T> {
       // differ on every replay and silently break server-side dedupe (see
       // MutationSendContext.operationId).
       operationId: record.operationId,
+      invalidates: record.invalidates,
+      invalidateTags: record.invalidateTags,
       seq: record.seq,
       id: record.id,
     );

@@ -29,7 +29,64 @@ Future<int> _saveMany(String path, String prefix, int count) =>
       return failures;
     });
 
+/// Opens [path] in several isolates at the same moment and returns the errors.
+Future<List<String>> _openTogether(String path) async {
+  final startAt = DateTime.now().add(const Duration(milliseconds: 150));
+  final results = await Future.wait([
+    for (var i = 0; i < 4; i++) _openAt(path, startAt),
+  ]);
+  return [
+    for (final error in results)
+      if (error != null) error,
+  ];
+}
+
+Future<String?> _openAt(String path, DateTime startAt) => Isolate.run(() async {
+      final outbox =
+          DriftMutationOutbox(db: SyncacheDriftDatabase.openFile(path));
+      await Future<void>.delayed(startAt.difference(DateTime.now()));
+      try {
+        await outbox.loadAll();
+        return null;
+      } catch (error) {
+        return '$error';
+      } finally {
+        await outbox.close();
+      }
+    });
+
 void main() {
+  test('isolates can create the same file at once', () async {
+    final directory = await Directory.systemTemp.createTemp('drift_create_');
+    addTearDown(() => directory.delete(recursive: true));
+    for (var round = 0; round < 15; round++) {
+      expect(await _openTogether('${directory.path}/$round.sqlite'), isEmpty);
+    }
+  });
+
+  test('isolates can upgrade the same file at once', () async {
+    final directory = await Directory.systemTemp.createTemp('drift_upgrade_');
+    addTearDown(() => directory.delete(recursive: true));
+    for (var round = 0; round < 15; round++) {
+      final path = '${directory.path}/$round.sqlite';
+      final db = SyncacheDriftDatabase.openFile(path);
+      for (final column in [
+        'entity_key',
+        'mutation_kind',
+        'operation_id',
+        'invalidates',
+        'invalidate_tags',
+      ]) {
+        await db.customStatement(
+          'ALTER TABLE mutation_outbox DROP COLUMN $column',
+        );
+      }
+      await db.customStatement('PRAGMA user_version = 1');
+      await db.close();
+      expect(await _openTogether(path), isEmpty);
+    }
+  });
+
   test('two isolates can write to the same file', () async {
     final directory = await Directory.systemTemp.createTemp('drift_shared_');
     addTearDown(() => directory.delete(recursive: true));

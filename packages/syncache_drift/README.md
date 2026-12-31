@@ -123,7 +123,7 @@ One database, three tables (see `SyncacheDriftDatabase`):
 | ----------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `cache`           | `key TEXT PRIMARY KEY, value TEXT, version INTEGER, stored_at INTEGER, ttl_ms INTEGER NULL, etag TEXT NULL, last_modified INTEGER NULL` | cached entries (values as JSON text)  |
 | `cache_tags`      | `key TEXT, tag TEXT, PRIMARY KEY(key, tag)` + index on `tag`                                             | relational tag index (no scans)                |
-| `mutation_outbox` | `id TEXT PRIMARY KEY, key TEXT, seq INTEGER (indexed), payload TEXT, queued_at INTEGER, optimistic_snapshot TEXT NULL`  | durable pending-mutation records |
+| `mutation_outbox` | `id TEXT PRIMARY KEY, key TEXT, seq INTEGER (indexed), payload TEXT, queued_at INTEGER, optimistic_snapshot TEXT NULL, entity_key TEXT NULL, mutation_kind TEXT NULL, operation_id TEXT NULL, invalidates TEXT NULL, invalidate_tags TEXT NULL` | durable pending-mutation records |
 
 ### The shared-connection bonus
 

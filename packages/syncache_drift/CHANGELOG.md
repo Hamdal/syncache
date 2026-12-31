@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Outbox records keep the invalidations of a write. The database upgrades to
+  schema version 3 when it is opened; existing records are kept.
+
+### Fixed
+
+- An app and a background isolate can open the same file at the same moment,
+  also when it is new or needs an upgrade. One of them could fail with "already
+  exists", "duplicate column name", or "database is locked".
+
 ## 0.7.1
 
 ### Fixed

@@ -164,6 +164,57 @@ void main() {
       expect(() => outbox.save(record('a', 1)), throwsStateError);
     });
 
+    group('invalidations', () {
+      PendingMutationRecord invalidating() => PendingMutationRecord(
+            id: 'a',
+            key: 'k',
+            seq: 1,
+            payload: const {},
+            queuedAt: DateTime.fromMillisecondsSinceEpoch(1700000000000),
+            invalidates: const ['list:*', 'x'],
+            invalidateTags: const ['t'],
+          );
+
+      test('survive closing and reopening the box', () async {
+        final name = boxName();
+        final outbox = await HiveMutationOutbox.open(boxName: name);
+        await outbox.save(invalidating());
+        await outbox.save(record('plain', 2));
+        await outbox.close();
+
+        final reopened = await HiveMutationOutbox.open(boxName: name);
+        addTearDown(reopened.close);
+        final all = await reopened.loadAll();
+        expect(all.first.invalidates, ['list:*', 'x']);
+        expect(all.first.invalidateTags, ['t']);
+        expect(all.last.invalidates, isNull);
+        expect(all.last.invalidateTags, isNull);
+      });
+
+      test('malformed ones are reported via onError', () async {
+        final name = boxName();
+        final box = await Hive.openBox<Map<dynamic, dynamic>>(name);
+        await box.put('bad', {
+          'id': 'bad',
+          'key': 'k',
+          'seq': 1,
+          'payload': <String, Object?>{},
+          'queuedAtMs': 1700000000000,
+          'invalidates': [1],
+        });
+        await box.close();
+
+        final errors = <Object>[];
+        final outbox = await HiveMutationOutbox.open(
+          boxName: name,
+          onError: errors.add,
+        );
+        addTearDown(outbox.close);
+        expect(await outbox.loadAll(), isEmpty);
+        expect(errors.single, isA<FormatException>());
+      });
+    });
+
     group('0.7.0 record fields (entityKey / mutationKind / operationId)', () {
       PendingMutationRecord coalescingRecord(
         String id,
@@ -512,11 +563,10 @@ void main() {
       );
 
       expect(restored, 1);
-      // Replay drains asynchronously (real Hive IO); pump until the
-      // processing pass has finished.
-      for (var i = 0; i < 200 && online.hasPendingMutations; i++) {
-        await Future<void>.delayed(Duration.zero);
-      }
+      // Replay drains asynchronously (real Hive IO).
+      await online.isSyncedStream
+          .firstWhere((synced) => synced)
+          .timeout(const Duration(seconds: 20));
       expect(
         await outbox2.loadAll(),
         isEmpty,

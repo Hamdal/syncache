@@ -475,6 +475,96 @@ void main() {
     expect(await cache.store.read('y'), isNull);
   });
 
+  group('invalidations after a restart', () {
+    Future<void> restartAndFlush(MemoryStore<String> store) async {
+      final cache = Syncache<String>(store: store, outbox: outbox);
+      addTearDown(cache.dispose);
+      await cache.recoverPendingMutations((_) async => _write('a', (v) => v));
+      await _settle();
+      expect(cache.pendingMutationCount, 0);
+    }
+
+    test('keys, patterns, and tags are still invalidated', () async {
+      final store = MemoryStore<String>();
+      final cache = await open(
+        store: store,
+        network: _Network(),
+        keys: ['k', 'list:1', 'list:2', 'other'],
+      );
+      await store.writeWithTags(
+        'tagged',
+        Stored(
+          value: '0',
+          meta: Metadata(version: 1, storedAt: DateTime.now()),
+        ),
+        ['t'],
+      );
+      await cache.mutate(
+        key: 'k',
+        mutation: _write('a', (v) => v),
+        invalidates: ['list:*'],
+        invalidateTags: ['t'],
+      );
+      cache.dispose();
+
+      await restartAndFlush(store);
+      expect((await store.keys())..sort(), ['k', 'other']);
+    });
+
+    test('a scoped cache invalidates its own keys only', () async {
+      final store = MemoryStore<String>();
+      final cache = await open(
+        store: store,
+        network: _Network(),
+        keys: ['a:k', 'a:list', 'b:list', 'list'],
+      );
+      await cache.scoped('a').mutate(
+        key: 'k',
+        mutation: _write('a', (v) => v),
+        invalidates: ['list'],
+      );
+      cache.dispose();
+
+      await restartAndFlush(store);
+      expect((await store.keys())..sort(), ['a:k', 'b:list', 'list']);
+    });
+
+    test('a superseding write keeps the replaced invalidations', () async {
+      final store = MemoryStore<String>();
+      final cache = await open(
+        store: store,
+        network: _Network(),
+        keys: ['k', 'x', 'y'],
+      );
+      for (final key in ['x', 'y']) {
+        await cache.mutate(
+          key: 'k',
+          mutation: _write('a', (v) => v),
+          entityKey: 'e',
+          mutationKind: MutationKind.upsert,
+          invalidates: [key],
+        );
+      }
+      cache.dispose();
+      expect((await outbox.loadAll()).single.invalidates, ['x', 'y']);
+
+      await restartAndFlush(store);
+      expect(await store.keys(), ['k']);
+    });
+
+    test('records without them stay null', () async {
+      final cache = await open(network: _Network());
+      await cache.mutate(
+        key: 'k',
+        mutation: _write('a', (v) => v),
+        invalidates: [],
+      );
+      final record = (await outbox.loadAll()).single;
+      expect(record.invalidates, isNull);
+      expect(record.invalidateTags, isNull);
+    });
+  });
+
   test('removing a mutation that waits for a retry frees the queue', () async {
     final cache = await open(
       durable: false,

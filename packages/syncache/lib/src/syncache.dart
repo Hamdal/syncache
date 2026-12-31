@@ -1228,6 +1228,9 @@ class Syncache<T> {
   /// immediately. Returns the number of mutations re-enqueued (0 when no
   /// outbox is configured or the outbox is empty).
   ///
+  /// Each recovered mutation still performs the `invalidates` and
+  /// `invalidateTags` it was enqueued with once the server confirms it.
+  ///
   /// Because replay can double-apply non-idempotent operations, server
   /// endpoints should be idempotent; put a client-generated operation id in
   /// the payload for deduplication.
