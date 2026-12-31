@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.1
+
+### Fixed
+
+- `SyncacheDriftDatabase.openFile` can be used by several isolates at once
+  without failing with "database is locked". It now uses a write-ahead log, so
+  SQLite keeps `-wal` and `-shm` files next to the database.
+- Deleting very many entries by tag or pattern no longer fails with "too many
+  SQL variables".
+- Listing and matching keys no longer loads every cached value, which makes
+  `cleanup` and pattern invalidation much faster on large caches.
+- Patterns match keys that contain line breaks.
+
+### Changed
+
+- `syncache` dependency constraint bumped to `^0.7.1`.
+
 ## 0.7.0
 
 ### Added
