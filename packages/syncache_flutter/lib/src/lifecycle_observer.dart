@@ -162,7 +162,9 @@ class SyncacheLifecycleObserver<T> with WidgetsBindingObserver {
   /// Configuration for lifecycle behavior.
   final LifecycleConfig config;
 
-  final Set<WatcherRegistration<T>> _activeWatchers = {};
+  /// Registrations per key. Several widgets can watch the same key; it stays
+  /// active until the last of them is gone.
+  final Map<String, List<WatcherRegistration<T>>> _activeWatchers = {};
   DateTime? _pausedAt;
   StreamSubscription<bool>? _connectivitySubscription;
   bool _isAttached = false;
@@ -227,12 +229,27 @@ class SyncacheLifecycleObserver<T> with WidgetsBindingObserver {
   /// When registered, the watcher will be automatically refreshed on
   /// app resume and connectivity restoration (based on [config]).
   void registerWatcher(WatcherRegistration<T> registration) {
-    _activeWatchers.add(registration);
+    final registrations = _activeWatchers.putIfAbsent(
+      registration.key,
+      () => [],
+    );
+    if (!registrations.any((r) => identical(r, registration))) {
+      registrations.add(registration);
+    }
   }
 
   /// Unregister a watcher by its key.
   void unregisterWatcher(String key) {
-    _activeWatchers.removeWhere((w) => w.key == key);
+    _activeWatchers.remove(key);
+  }
+
+  /// Removes exactly this [registration], keeping the key active while other
+  /// registrations for it remain.
+  void removeWatcher(WatcherRegistration<T> registration) {
+    final registrations = _activeWatchers[registration.key];
+    if (registrations == null) return;
+    registrations.removeWhere((r) => identical(r, registration));
+    if (registrations.isEmpty) _activeWatchers.remove(registration.key);
   }
 
   /// Clears all registered watchers.
@@ -245,14 +262,16 @@ class SyncacheLifecycleObserver<T> with WidgetsBindingObserver {
   /// This is used internally to transfer watchers when the observer
   /// is recreated (e.g., when [SyncacheScope] is rebuilt with new config).
   Set<WatcherRegistration<T>> copyWatchers() {
-    return Set<WatcherRegistration<T>>.from(_activeWatchers);
+    return {
+      for (final registrations in _activeWatchers.values) registrations.last,
+    };
   }
 
   /// Adds all watchers from another set.
   ///
   /// This is used internally to restore watchers after observer recreation.
   void restoreWatchers(Set<WatcherRegistration<T>> watchers) {
-    _activeWatchers.addAll(watchers);
+    watchers.forEach(registerWatcher);
   }
 
   @override
@@ -285,22 +304,22 @@ class SyncacheLifecycleObserver<T> with WidgetsBindingObserver {
   }
 
   Future<void> _refetchAll() async {
-    // Copy the set to avoid concurrent modification
-    final watchers = _activeWatchers.toList();
+    // All at once: one slow or retrying request must not hold up the rest.
+    await Future.wait(copyWatchers().map(_refetch));
+  }
 
-    for (final watcher in watchers) {
-      try {
-        await cache.get(
-          key: watcher.key,
-          fetch: watcher.fetch,
-          ttl: watcher.ttl,
-          policy: Policy.refresh,
-        );
-      } catch (error, stackTrace) {
-        // Invoke error callback if provided, otherwise silently fail
-        // The watcher stream will handle errors for UI updates
-        config.onRefetchError?.call(watcher.key, error, stackTrace);
-      }
+  Future<void> _refetch(WatcherRegistration<T> watcher) async {
+    try {
+      await cache.get(
+        key: watcher.key,
+        fetch: watcher.fetch,
+        ttl: watcher.ttl,
+        policy: Policy.refresh,
+      );
+    } catch (error, stackTrace) {
+      // Invoke error callback if provided, otherwise silently fail
+      // The watcher stream will handle errors for UI updates
+      config.onRefetchError?.call(watcher.key, error, stackTrace);
     }
   }
 }

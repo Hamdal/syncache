@@ -5,6 +5,78 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.7.1
+
+This release is about not losing, duplicating, or resurrecting data. Two
+defaults change on purpose; see *Changed*.
+
+### Changed
+
+- **Durable writes survive running out of retries.** With an outbox, a
+  mutation whose retries were used up is no longer deleted. Its handle still
+  settles with `MutationFailure`, but it stays queued (status `failed`) and is
+  attempted again on every later flush and after a restart. Later writes to
+  the same key or entity wait behind it; others pass. If your `send` throws
+  for permanent errors, return `MutationVerdict.rejected` or use `retryIf`, or
+  restore the old behavior with
+  `MutationRetryConfig(keepWhenExhausted: false)`.
+- `mutate()` with an outbox returns once the write is saved, not after the
+  server has answered. Await `handle.outcome` for the server's answer.
+- `clearScope` throws `UnsupportedError` for a store that can neither match
+  nor enumerate keys, instead of silently clearing nothing. It now also works
+  with a plain `IterableStore`.
+- Default retry delays are capped: 30 seconds for fetches, 5 minutes for
+  mutations.
+- `QueryKey` percent-encodes `%`, `&`, and `=` inside parameter names and
+  values. Only keys containing those characters change; such entries are
+  fetched again once.
+
+### Added
+
+- `Syncache(encodeOptimisticSnapshot:)` saves the exact optimistic value with
+  every durable write, so there is no snapshot to pass per call.
+- `MutationRetryConfig.keepWhenExhausted`.
+- `Syncache.isFlushingMutations`.
+- `mutateList` and `mutateListItem` accept `payload` and `optimisticSnapshot`,
+  so list edits can be replayed after a restart.
+
+### Fixed
+
+- Mutations: a cache write that fails after the server accepted a mutation no
+  longer sends it again.
+- Mutations: ids are unique across restarts. They used to start over with each
+  process and could overwrite writes that were still waiting in the outbox.
+- Mutations: writes made before `recoverPendingMutations` no longer replay
+  ahead of older ones.
+- Mutations: records with a snapshot are recovered even when their cache entry
+  is gone, and `cleanup` keeps expired entries that queued writes still need.
+- Mutations: `clearScopeMutations` also deletes records that were never
+  recovered, and a recovery that is running at that moment no longer brings
+  them back.
+- Mutations: calling `recoverPendingMutations` more than once no longer sends
+  writes twice.
+- Mutations: an edit made while an earlier one for the same key is being
+  confirmed builds on the confirmed value.
+- Mutations: the outbox record is deleted as soon as the server confirms;
+  refetching invalidated watchers no longer holds up the queue.
+- Mutations: a `retryIf` or `delay` callback that throws no longer stops the
+  queue, and removing a mutation that waits for a retry no longer blocks the
+  ones behind it.
+- Mutations: a superseding write also performs the invalidations of the write
+  it replaced.
+- Fetches: a response that is older than a local edit or an invalidation no
+  longer overwrites the cache or brings back a cleared scope, and pending
+  edits stay visible when fresh data arrives.
+- Fetches: a `304 Not Modified` no longer confirms a value that was changed
+  locally.
+- Fetches: cancelling one caller no longer cancels others waiting for the same
+  request, and a cancellation is counted once.
+- Scopes: `*` and `?` in a scope name match literally when invalidating or
+  clearing the scope.
+- `PaginatedCache`: `loadMore` after `refresh` no longer duplicates rows, a
+  refresh of a full window keeps the fresh first page, and
+  `clearScope(refetchWatchers: false)` no longer triggers a fetch.
+
 ## 0.7.0
 
 ### Changed

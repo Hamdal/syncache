@@ -313,8 +313,7 @@ class DriftStore<T> implements TaggableStore<T>, IterableStore<T> {
   @override
   Future<List<String>> keys() {
     return _withOperation(() async {
-      final rows = await db.select(db.cacheEntries).get();
-      return rows.map((row) => row.key).toList();
+      return _allKeys();
     });
   }
 
@@ -378,10 +377,9 @@ class DriftStore<T> implements TaggableStore<T>, IterableStore<T> {
   Future<void> deleteByPattern(String pattern) {
     return _withOperation(() async {
       final regex = _patternToRegex(pattern);
-      final rows = await db.select(db.cacheEntries).get();
       final keysToDelete = {
-        for (final row in rows)
-          if (regex.hasMatch(row.key)) row.key,
+        for (final key in await _allKeys())
+          if (regex.hasMatch(key)) key,
       };
       await _deleteKeys(keysToDelete);
     });
@@ -391,10 +389,9 @@ class DriftStore<T> implements TaggableStore<T>, IterableStore<T> {
   Future<List<String>> getKeysByPattern(String pattern) {
     return _withOperation(() async {
       final regex = _patternToRegex(pattern);
-      final rows = await db.select(db.cacheEntries).get();
       return [
-        for (final row in rows)
-          if (regex.hasMatch(row.key)) row.key,
+        for (final key in await _allKeys())
+          if (regex.hasMatch(key)) key,
       ];
     });
   }
@@ -428,11 +425,28 @@ class DriftStore<T> implements TaggableStore<T>, IterableStore<T> {
   /// No-op when [keys] is empty.
   Future<void> _deleteKeys(Set<String> keys) async {
     if (keys.isEmpty) return;
+    final all = keys.toList();
     await db.transaction(() async {
-      await (db.delete(db.cacheEntries)..where((tbl) => tbl.key.isIn(keys)))
-          .go();
-      await (db.delete(db.cacheTags)..where((tbl) => tbl.key.isIn(keys))).go();
+      for (var start = 0; start < all.length; start += _deleteChunkSize) {
+        final chunk = all.skip(start).take(_deleteChunkSize).toList();
+        await (db.delete(db.cacheEntries)..where((tbl) => tbl.key.isIn(chunk)))
+            .go();
+        await (db.delete(db.cacheTags)..where((tbl) => tbl.key.isIn(chunk)))
+            .go();
+      }
     });
+  }
+
+  /// SQLite limits the number of variables per statement (999 on older
+  /// builds), so large deletes are split up.
+  static const int _deleteChunkSize = 500;
+
+  /// All cache keys, without loading the entries' values.
+  Future<List<String>> _allKeys() async {
+    final key = db.cacheEntries.key;
+    final rows =
+        await (db.selectOnly(db.cacheEntries)..addColumns([key])).get();
+    return [for (final row in rows) row.read(key)!];
   }
 
   /// Converts a glob pattern to a [RegExp].
@@ -459,7 +473,7 @@ class DriftStore<T> implements TaggableStore<T>, IterableStore<T> {
         .replaceAll('|', r'\|')
         .replaceAll('*', '.*')
         .replaceAll('?', '.');
-    return RegExp('^$escaped\$');
+    return RegExp('^$escaped\$', dotAll: true);
   }
 
   // ============================================================

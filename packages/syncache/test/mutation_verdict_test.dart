@@ -277,8 +277,6 @@ void main() {
         're-attempted on the next flush', () async {
       final network = ToggleNetwork();
       final outbox = MemoryMutationOutbox();
-      // With an outbox configured, mutate() resolves only after the
-      // processing pass completes — deterministic sequencing.
       final cache = Syncache<String>(
         store: store,
         network: network,
@@ -305,6 +303,7 @@ void main() {
         ),
       );
 
+      await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(sends, 1);
       expect(handle.isSettled, isFalse);
       expect(cache.pendingMutationCount, 1,

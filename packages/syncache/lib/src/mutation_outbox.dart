@@ -4,7 +4,8 @@ import 'pending_mutation_record.dart';
 ///
 /// When an outbox is configured on [Syncache], every enqueued mutation is
 /// mirrored to it as a [PendingMutationRecord] and removed when the mutation
-/// settles (sent, exhausted, or discarded). Records survive `Syncache.dispose`
+/// is finished (sent, rejected, failed for good, or discarded). A write that
+/// only ran out of retries is kept. Records survive `Syncache.dispose`
 /// so a freshly constructed instance can replay unsynced writes via
 /// [Syncache.recoverPendingMutations] — this is what makes offline writes
 /// survive process death.

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.2
+
+### Added
+
+- `SyncacheBackgroundCacheRegistration(closeStorage:)` closes the store and
+  outbox after a pass.
+
+### Fixed
+
+- A pass that cannot reach the server keeps its records for the next run; they
+  used to be deleted once the retries were used up.
+- A pass ends as soon as nothing more can be sent, instead of waiting for the
+  time budget.
+- The documentation opened plain Hive boxes in two isolates, which can lose
+  writes. If you followed it, switch to `IsolatedHiveStore` and
+  `IsolatedHiveMutationOutbox`, in the app as well as in the task.
+
+### Changed
+
+- `syncache` dependency constraint bumped to `^0.7.1`.
+
 ## 0.1.1
 
 ### Changed
@@ -8,8 +29,8 @@
   floors raised to their honest values (`sdk: ^3.5.0`,
   `flutter: ">=3.38.0"` — what the `workmanager` dependency has
   required all along). This package drives
-  `processPendingMutations()` and constructs no `Mutation`s, so the M7
-  core changes require no code changes here.
+  `processPendingMutations()` and constructs no `Mutation`s, so the core
+  changes require no code changes here.
 
 ## 0.1.0
 

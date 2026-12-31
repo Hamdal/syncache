@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.7.1
+
+### Added
+
+- `SyncacheScopeConfig` accepts `resolvePendingMutation` and `onRecovered`, so
+  `MultiSyncacheScope` can replay outboxes.
+- `SyncacheLifecycleObserver.removeWatcher` removes a single registration.
+
+### Fixed
+
+- `CacheBuilder` and `CacheConsumer` no longer show the previous entry's data
+  after `cacheKey` or the cache changes, and no longer keep refetching the old
+  key.
+- Removing one of several widgets that watch the same key no longer stops
+  refetching for the others.
+- `FlutterNetwork` reports a reconnect after a drop shorter than its debounce
+  window. Mutations queued during the drop used to stay queued.
+- One slow refetch on resume or reconnect no longer delays the others.
+- `SyncacheScope` replays the outbox of a new `cache`, and dependents notice a
+  replaced lifecycle observer.
+
+### Changed
+
+- `syncache` dependency constraint bumped to `^0.7.1`.
+
 ## 0.7.0
 
 ### Changed

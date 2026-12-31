@@ -35,7 +35,9 @@ class QueryKey {
     if (params.isEmpty) return base;
     final sorted = params.entries.toList()
       ..sort((a, b) => a.key.compareTo(b.key));
-    final paramStr = sorted.map((e) => '${e.key}=${e.value}').join('&');
+    final paramStr = sorted
+        .map((e) => '${_escape(e.key)}=${_escape('${e.value}')}')
+        .join('&');
     return '$base?$paramStr';
   }
 
@@ -79,6 +81,14 @@ class QueryKey {
   }
 }
 
+/// Escapes the characters that separate parameters, so a value such as
+/// `x&role=admin` can never produce the key of a different parameter set.
+String _escape(String part) =>
+    part.replaceAll('%', '%25').replaceAll('&', '%26').replaceAll('=', '%3D');
+
+String _unescape(String part) =>
+    part.replaceAll('%26', '&').replaceAll('%3D', '=').replaceAll('%25', '%');
+
 /// Extension on String to create QueryKey from string.
 extension QueryKeyStringExtension on String {
   /// Converts a string to a QueryKey.
@@ -94,10 +104,10 @@ extension QueryKeyStringExtension on String {
     final paramStr = parts.sublist(1).join('?');
     final params = <String, dynamic>{};
     for (final pair in paramStr.split('&')) {
-      final kv = pair.split('=');
-      if (kv.length == 2) {
-        params[kv[0]] = kv[1];
-      }
+      final separator = pair.indexOf('=');
+      if (separator < 0) continue;
+      params[_unescape(pair.substring(0, separator))] =
+          _unescape(pair.substring(separator + 1));
     }
     return QueryKey(base, params);
   }

@@ -59,10 +59,18 @@ final class SyncacheBackgroundCacheRegistration<T>
   final Future<Mutation<T>> Function(PendingMutationRecord record)
       resolveRecord;
 
+  /// Closes what [createCache] opened, after the pass has disposed the cache.
+  ///
+  /// Close the store and outbox here (`cache.store`, `cache.outbox`) so
+  /// their writes are flushed before the OS ends the task, and connections
+  /// do not pile up over repeated passes.
+  final Future<void> Function(Syncache<T> cache)? closeStorage;
+
   /// Creates a registration for one typed cache.
   const SyncacheBackgroundCacheRegistration({
     required this.createCache,
     required this.resolveRecord,
+    this.closeStorage,
   });
 
   @override
@@ -74,9 +82,10 @@ final class SyncacheBackgroundCacheRegistration<T>
     try {
       final recovered = await cache.recoverPendingMutations(resolveRecord);
       // Recovery starts a processing pass itself (when online and anything
-      // was re-enqueued); this call is a no-op while that pass runs and a
-      // safety net when it was not started.
-      await cache.processPendingMutations();
+      // was re-enqueued); this is a safety net for when it was not started.
+      if (!cache.isFlushingMutations) {
+        unawaited(cache.processPendingMutations());
+      }
       final exhaustedBudget = await _awaitSettled(cache, deadline);
       // Out of budget means out of budget: leftover expired entries are
       // swept by the next run instead of risking the task being killed
@@ -92,11 +101,12 @@ final class SyncacheBackgroundCacheRegistration<T>
       // Settles this pass's outstanding handles; deliberately keeps the
       // outbox records so unsent mutations survive for the next run.
       cache.dispose();
+      await closeStorage?.call(cache);
     }
   }
 
-  /// Waits until the mutation queue drains, the network drops, or
-  /// [deadline] passes — whichever comes first. Returns whether the
+  /// Waits until the mutation queue drains, the network drops, every
+  /// mutation left has used up its retries, or [deadline] passes — whichever comes first. Returns whether the
   /// deadline ended the wait while mutations were still pending.
   ///
   /// Polling rather than awaiting a stream: recovery kicks off processing
@@ -106,7 +116,9 @@ final class SyncacheBackgroundCacheRegistration<T>
     Syncache<Object?> cache,
     DateTime deadline,
   ) async {
-    while (cache.hasPendingMutations && cache.network.isOnline) {
+    while (cache.hasPendingMutations &&
+        cache.network.isOnline &&
+        cache.isFlushingMutations) {
       if (!DateTime.now().isBefore(deadline)) return true;
       await Future<void>.delayed(_pollInterval);
     }
@@ -204,7 +216,7 @@ final class SyncacheBackgroundFlusher {
 ///   that could not be replayed (e.g. a key no longer in the store) are
 ///   not counted and stay in the outbox.
 /// - [remaining]: mutations still queued when the pass ended — an
-///   unreachable server, retry exhaustion handled elsewhere, or
+///   unreachable server, retries used up for this pass, or
 ///   [exhaustedBudget]. They remain in the outbox for the next run.
 /// - [swept]: expired entries removed by the optional cleanup pass (0 when
 ///   cleanup was not requested or the store cannot enumerate keys).

@@ -1,3 +1,21 @@
+## 0.7.1
+
+### Added
+
+- `IsolatedHiveStore` and `IsolatedHiveMutationOutbox` for boxes that several
+  isolates use, such as an app and its background tasks. Opening a plain Hive
+  box in two isolates loses and resurrects records; use these in **every**
+  isolate if you do that today. Existing files stay compatible.
+
+### Fixed
+
+- Reading a corrupted entry also removes it from the tag index.
+- Patterns match keys that contain line breaks.
+
+### Changed
+
+- `syncache` dependency constraint bumped to `^0.7.1`.
+
 ## 0.7.0
 
 ### Added

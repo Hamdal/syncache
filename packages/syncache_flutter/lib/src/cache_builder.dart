@@ -131,10 +131,15 @@ class _CacheBuilderState<T> extends State<CacheBuilder<T>> {
   T? _lastValue;
   Syncache<T>? _cache;
   SyncacheLifecycleObserver<T>? _observer;
+  WatcherRegistration<T>? _registration;
 
   @override
   void initState() {
     super.initState();
+    _resetSnapshot();
+  }
+
+  void _resetSnapshot() {
     if (widget.initialData != null) {
       _snapshot = AsyncSnapshot<T>.withData(
         ConnectionState.waiting,
@@ -142,6 +147,7 @@ class _CacheBuilderState<T> extends State<CacheBuilder<T>> {
       );
       _lastValue = widget.initialData;
     } else {
+      _lastValue = null;
       _snapshot = AsyncSnapshot<T>.nothing();
     }
   }
@@ -152,25 +158,51 @@ class _CacheBuilderState<T> extends State<CacheBuilder<T>> {
     final newCache = widget.cache ?? SyncacheScope.of<T>(context);
     final newObserver = SyncacheScope.observerOf<T>(context);
 
-    // Only re-subscribe if the cache or observer changed
-    if (_cache != newCache || _observer != newObserver) {
+    if (_observer != newObserver) {
+      // A replaced observer takes over the registrations of the old one.
+      final registration = _registration;
+      if (registration != null) newObserver?.removeWatcher(registration);
+    }
+    if (_cache != newCache || _subscription == null) {
       _unsubscribe();
+      // Never show one cache's data as another's.
+      _resetSnapshot();
       _subscribe();
-    } else if (_subscription == null) {
-      // First call - initial subscription
-      _subscribe();
+    } else if (_observer != newObserver) {
+      _unregister();
+      _observer = newObserver;
+      _register();
     }
   }
 
   @override
   void didUpdateWidget(CacheBuilder<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.cacheKey != widget.cacheKey ||
-        oldWidget.cache != widget.cache ||
-        oldWidget.policy != widget.policy) {
+    final newCache = widget.cache ?? SyncacheScope.of<T>(context);
+    final isOtherEntry =
+        oldWidget.cacheKey != widget.cacheKey || _cache != newCache;
+    if (isOtherEntry || oldWidget.policy != widget.policy) {
       _unsubscribe();
+      if (isOtherEntry) _resetSnapshot();
       _subscribe();
     }
+  }
+
+  void _register() {
+    final registration = WatcherRegistration<T>(
+      key: widget.cacheKey,
+      fetch: widget.fetch,
+      ttl: widget.ttl,
+      policy: widget.policy,
+    );
+    _registration = registration;
+    _observer?.registerWatcher(registration);
+  }
+
+  void _unregister() {
+    final registration = _registration;
+    if (registration != null) _observer?.removeWatcher(registration);
+    _registration = null;
   }
 
   void _subscribe() {
@@ -178,14 +210,7 @@ class _CacheBuilderState<T> extends State<CacheBuilder<T>> {
     _observer = SyncacheScope.observerOf<T>(context);
 
     // Register with lifecycle observer for refetch on resume/reconnect
-    _observer?.registerWatcher(
-      WatcherRegistration<T>(
-        key: widget.cacheKey,
-        fetch: widget.fetch,
-        ttl: widget.ttl,
-        policy: widget.policy,
-      ),
-    );
+    _register();
 
     final stream = _cache!.watch(
       key: widget.cacheKey,
@@ -231,7 +256,7 @@ class _CacheBuilderState<T> extends State<CacheBuilder<T>> {
   }
 
   void _unsubscribe() {
-    _observer?.unregisterWatcher(widget.cacheKey);
+    _unregister();
     _subscription?.cancel();
     _subscription = null;
   }

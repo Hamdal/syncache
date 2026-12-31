@@ -513,8 +513,8 @@ void main() {
 
       expect(restored, 1);
       // Replay drains asynchronously (real Hive IO); pump until the
-      // processing pass has deleted the record.
-      for (var i = 0; i < 200 && (await outbox2.loadAll()).isNotEmpty; i++) {
+      // processing pass has finished.
+      for (var i = 0; i < 200 && online.hasPendingMutations; i++) {
         await Future<void>.delayed(Duration.zero);
       }
       expect(

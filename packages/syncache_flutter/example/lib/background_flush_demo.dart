@@ -78,24 +78,22 @@ class NoteApi {
 /// background isolate always constructs it without one (AlwaysOnline:
 /// a background task's whole job is to send while it can).
 Future<Syncache<Note>> buildNoteCache({Network? network}) async {
-  await Hive.initFlutter();
-  final store = await HiveStore.open<Note>(
+  // Isolated boxes: the app may be running while the background task does.
+  await IsolatedHive.initFlutter();
+  final store = await IsolatedHiveStore.open<Note>(
     boxName: 'demo_notes',
     fromJson: Note.fromJson,
     toJson: (note) => note.toJson(),
   );
-  final outbox = await HiveMutationOutbox.open(
+  final outbox = await IsolatedHiveMutationOutbox.open(
     boxName: 'demo_notes_outbox',
     // Without this, a corrupted record is skipped silently — in a
     // background isolate nobody would ever know.
     onError: (error) => debugPrint('[note-cache] outbox record error: $error'),
   );
   if (kDebugMode) {
-    final box = Hive.box<Map<dynamic, dynamic>>('demo_notes_outbox');
-    debugPrint(
-      '[note-cache] outbox box at "${box.path}" has '
-      '${box.length} entries',
-    );
+    final records = await outbox.loadAll();
+    debugPrint('[note-cache] outbox has ${records.length} record(s)');
   }
   return Syncache<Note>(
     store: store,

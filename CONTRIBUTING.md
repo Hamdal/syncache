@@ -12,7 +12,6 @@ layout, the development workflow, and the project's conventions.
 | `packages/syncache_hive` | Hive (`hive_ce`) storage backend |
 | `packages/syncache_drift` | SQLite (Drift) storage backend |
 | `packages/syncache_workmanager` | Background flush of outbox mutations (workmanager) |
-| `docs/milestones/` | The implementation roadmap; each milestone is a self-contained brief |
 | `tool/` | Repo-level developer tooling |
 
 ## Setup
@@ -41,15 +40,6 @@ cd packages/syncache && dart test
 cd packages/syncache_flutter && flutter test
 ```
 
-## Milestone workflow
-
-Feature work is organized in `docs/milestones/`. Pick a milestone brief,
-work through its task list, and tick the checkboxes in the brief plus the
-status table in `docs/milestones/README.md` as work completes so the next
-session can resume cleanly. Milestones map to releases (one release per
-milestone) — see the release strategy section in
-[docs/milestones/README.md](docs/milestones/README.md).
-
 ## Pull requests
 
 1. Create a feature branch.
@@ -69,9 +59,7 @@ milestone) — see the release strategy section in
    lockstep across packages that share interfaces.
 5. Update READMEs/doc comments — see the code-sample convention below.
 6. Keep commit messages and PR titles/bodies about the change itself and
-   its public versioning. Internal planning notes (the local `docs/` tree,
-   milestones, workstream labels) never appear in git history or PR text —
-   they are deliberately untracked.
+   its public versioning.
 
 ## Code-sample convention (READMEs and doc comments)
 
@@ -105,9 +93,8 @@ Storage backend packages (`syncache_hive`, `syncache_drift`) must:
 
 ## Release checklist
 
-Per-package releases follow the checklist in
-`docs/milestones/README.md` (changelog, lockstep versions, format/analyze
-green, tests green, `dart pub publish --dry-run` clean).
+Before a package is released: changelog updated, versions bumped in lockstep,
+format, analyze, and tests green, and `dart pub publish --dry-run` clean.
 
 ## License
 

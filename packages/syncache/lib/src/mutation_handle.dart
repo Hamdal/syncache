@@ -39,9 +39,13 @@ class MutationSuccess<T> extends MutationOutcome<T> {
   String toString() => 'MutationSuccess($serverValue)';
 }
 
-/// The mutation exhausted its retry attempts and was removed from the
-/// queue. The optimistic value remains in the cache until the entry is
-/// refetched or invalidated.
+/// The mutation failed for good, or used up its retry attempts. The
+/// optimistic value remains in the cache until the entry is refetched or
+/// invalidated.
+///
+/// With an outbox, a mutation that merely ran out of retries is still queued
+/// and may yet be delivered by a later flush; this outcome reports the first
+/// time it gave up. See `MutationRetryConfig.keepWhenExhausted`.
 class MutationFailure<T> extends MutationOutcome<T> {
   /// The error from the last failed send attempt.
   final Object error;

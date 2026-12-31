@@ -96,7 +96,8 @@ abstract class SyncacheObserver {
   ///
   /// The [totalAttempts] is the total number of attempts made
   /// (initial + retries). The [finalError] is the last error encountered.
-  /// At this point, the mutation has been removed from the queue.
+  /// Without an outbox the mutation has been removed from the queue. With one
+  /// it stays queued for the next flush, and this is reported only once.
   void onMutationRetryExhausted(
       String key, int totalAttempts, Object finalError) {}
 

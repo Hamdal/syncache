@@ -6,8 +6,8 @@ Flutter integration for [Syncache](https://pub.dev/packages/syncache) - lifecycl
 
 ```yaml
 dependencies:
-  syncache: ^0.7.0
-  syncache_flutter: ^0.7.0
+  syncache: ^0.7.1
+  syncache_flutter: ^0.7.1
 ```
 
 ## Quick Start
@@ -131,6 +131,10 @@ MultiSyncacheScope(
   child: const MyApp(),
 );
 ```
+
+Each `SyncacheScopeConfig` also accepts `resolvePendingMutation` and
+`onRecovered`, which replay that cache's outbox at startup just like
+`SyncacheScope` does.
 
 ### CacheBuilder
 
@@ -261,7 +265,7 @@ listenable.dispose();
 
 - Dart SDK: ^3.13.0
 - Flutter: >=3.47.0
-- syncache: ^0.7.0
+- syncache: ^0.7.1
 - connectivity_plus: ^7.0.0
 - material_ui: ^1.14.0
 

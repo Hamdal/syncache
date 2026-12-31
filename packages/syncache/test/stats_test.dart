@@ -110,9 +110,7 @@ void main() {
       await expectLater(future, throwsA(isA<CancelledException>()));
 
       final stats = await cache.stats;
-      // The engine emits onFetchCancelled when it detects the cancellation
-      // after the fetch returns and once more while unwinding.
-      expect(stats.fetchesCancelled, equals(2));
+      expect(stats.fetchesCancelled, equals(1));
       expect(stats.fetchesFailed, equals(0));
       expect(stats.fetchesStarted, equals(1));
       cache.dispose();

@@ -76,7 +76,8 @@ class CancellationToken {
     if (_isCancelled) return;
 
     _isCancelled = true;
-    for (final listener in _listeners) {
+    // Copy: a listener may add or remove listeners while it runs.
+    for (final listener in _listeners.toList()) {
       try {
         listener();
       } catch (_) {

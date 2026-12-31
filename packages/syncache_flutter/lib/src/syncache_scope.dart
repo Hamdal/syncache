@@ -214,6 +214,9 @@ class _SyncacheScopeState<T> extends State<SyncacheScope<T>> {
       _observer.restoreWatchers(existingWatchers);
       _observer.attach();
     }
+
+    // A new cache starts with an empty queue: replay its outbox as well.
+    if (widget.cache != oldWidget.cache) _recoverPendingMutations();
   }
 
   @override
@@ -244,6 +247,6 @@ class _SyncacheScopeInherited<T> extends InheritedWidget {
 
   @override
   bool updateShouldNotify(_SyncacheScopeInherited<T> oldWidget) {
-    return cache != oldWidget.cache;
+    return cache != oldWidget.cache || observer != oldWidget.observer;
   }
 }

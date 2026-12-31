@@ -8,7 +8,7 @@ Syncache provides a unified API for caching data with multiple strategies, react
 
 ```yaml
 dependencies:
-  syncache: ^0.7.0
+  syncache: ^0.7.1
 ```
 
 ## Quick Start
@@ -151,12 +151,14 @@ final outbox = await HiveMutationOutbox.open();
 final cache = Syncache<User>(
   store: store,
   outbox: outbox, // <- offline writes now survive process death
-  // Decodes optimistic snapshots at recovery (see below).
-  decodeOptimisticSnapshot: (snapshot) => User.fromJson(snapshot as Map<String, dynamic>),
+  // Saves the optimistic value with each write, and reads it back at
+  // recovery. Hive returns maps as Map<dynamic, dynamic>: adapt, don't cast.
+  encodeOptimisticSnapshot: (user) => user.toJson(),
+  decodeOptimisticSnapshot: (snapshot) =>
+      User.fromJson(Map<String, dynamic>.from(snapshot! as Map)),
 );
 
-// Pass a payload describing the change and a snapshot of the optimistic
-// value — both are persisted with the record.
+// Pass a payload describing the change; it is persisted with the record.
 await cache.mutate(
   key: 'user:123',
   mutation: Mutation<User>(
@@ -164,12 +166,22 @@ await cache.mutate(
     send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
   ),
   payload: {'op': 'rename', 'userId': 123, 'name': 'New Name'},
-  optimisticSnapshot: user.copyWith(name: 'New Name').toJson(),
 );
 ```
 
-Every enqueued mutation is mirrored to the outbox and removed once it settles
-(sent, exhausted, or discarded). On the next startup, replay what's left with
+Every enqueued mutation is mirrored to the outbox and removed once it is
+finished: sent, rejected, failed with a non-retryable error, or discarded.
+
+**Running out of retries does not lose the write.** Its handle settles with
+`MutationFailure`, but the mutation stays queued and is attempted again on
+every later flush and after a restart. Until it gets through, later writes to
+the same key or entity wait behind it, while others pass. So report permanent
+failures as such, with `MutationVerdict.rejected` or a `retryIf` that returns
+false, or drop the mutation with `removePendingMutation`. Set
+`MutationRetryConfig(keepWhenExhausted: false)` to delete exhausted writes
+instead.
+
+On the next startup, replay what's left with
 a **resolver** — a callback that maps a persisted record back to a live
 `Mutation`:
 
@@ -191,12 +203,13 @@ print('$restored unsynced write(s) re-enqueued');
 
 Recovery preserves enqueue order, does not double-apply the optimistic update
 (it was already written before the process died), and flushes immediately if
-the network is online. Because the record carries the `optimisticSnapshot`
-(decoded by `decodeOptimisticSnapshot`), replay sends the **exact pre-death
-value** — base-dependent mutations like increments and appends replay
-correctly. Records stored without a snapshot fall back to re-deriving
-`apply(currentCached)`, which can double-apply those same mutations; prefer
-always passing a snapshot. In `syncache_flutter`, `SyncacheScope` runs
+the network is online. Because the record carries a snapshot, replay sends the
+**exact pre-death value** — base-dependent mutations like increments and
+appends replay correctly, even when the cache entry itself has expired or been
+cleared. You can pass `mutate(optimisticSnapshot: ...)` yourself instead of
+configuring `encodeOptimisticSnapshot`; it must be the value *after* the
+change. Records stored without a snapshot fall back to re-deriving
+`apply(currentCached)`, which can double-apply those same mutations. In `syncache_flutter`, `SyncacheScope` runs
 recovery for you on mount:
 
 ```dart
@@ -304,7 +317,8 @@ switch (await handle.outcome) {
     // A conflict (HTTP 409) was resolved by the configured resolver;
     // the cache holds the resolved value.
   case MutationFailure(:final error, :final retried):
-    // Retries exhausted; the optimistic value remains cached.
+    // Gave up for now; the optimistic value remains cached. With an outbox
+    // the write stays queued and is tried again on the next flush.
   case MutationRejected(:final reason):
     // The server deterministically rejected the write (4xx-class);
     // settled once, never retried. The optimistic value remains cached.
@@ -526,7 +540,8 @@ oldest-first. Against an unconditioned backend the pair converges on the
 survivor. Against a preconditioned backend (the class above), the accepted
 stale replay bumps the row version and the survivor fails **loudly**
 (409s until its budget exhausts → `MutationFailure` +
-`onMutationRetryExhausted`) — never silently. Server-side idempotency
+`onMutationRetryExhausted`) — never silently — and stays queued until you
+resolve or remove it. Server-side idempotency
 keys (`operationId`) plus your precondition checks remain the source of
 truth for that class; coalescing only collapses the *queue*.
 In-flight sends are exempt from replacement (an HTTP request cannot be
@@ -558,7 +573,7 @@ final posts = PaginatedCache<Post>(
     final page = await api.getPosts();
     return PageResult(page, nextPageKey: null); // null ⇒ no more pages
   },
-  maxItems: 500, // trim from the front when exceeded
+  maxItems: 500, // bounds the window
 );
 
 await posts.loadMore(); // fetch the next page and append
@@ -568,7 +583,8 @@ posts.watch.listen((state) {
   showSyncBanner(state.hasMore && !state.isLoadingMore);
 });
 
-// Optimistic add into the window, durable via the outbox:
+// Optimistic add into the window. With an outbox configured, also pass the
+// payload your recovery resolver needs to rebuild it:
 await listCache.mutateList(
   key: 'posts?feed=home',
   operation: ListOperation.append(posts.state.items.first),
@@ -597,11 +613,14 @@ The semantics that usually bite:
 
 - **`refresh` merges; invalidation drops.** `refresh()` keeps the scroll
   position: the fresh page 1 wins at the front, duplicates (by `==`) are
-  removed from the retained tail. When the window key is invalidated
+  removed from the retained tail, and `loadMore()` continues where that tail
+  ends. When the window key is invalidated
   externally (`invalidatePattern('posts?*')`, a mutation's `invalidates:`,
   a tag), the tail is **dropped** and page 1 is re-fetched
   (`autoRefreshOnInvalidation: false` to reset state without refetching).
   Eviction and `clear` reset paging state but never trigger a refill.
+- **`maxItems` drops what you are scrolling away from.** `loadMore()` trims
+  the front; a refresh keeps the fresh first page and trims the end.
 - **Failed page fetches never throw.** The window and cursor stay put, the
   error lands on `state.error`, and retrying `loadMore()` re-fetches the
   same page. Concurrent `loadMore` calls coalesce into one fetch.
@@ -674,6 +693,9 @@ final future = cache.get(
 token.cancel();
 ```
 
+Cancelling only affects the caller holding the token. A deduplicated request
+that other callers also wait for keeps running until all of them cancel.
+
 ### Scoped Caches
 
 Isolate cache entries with key prefixes for multi-tenant scenarios:
@@ -695,11 +717,15 @@ from the old account must never replay into the new one:
 ```dart
 // Sign-out teardown, in this order:
 final discarded = await cache.clearScopeMutations('account:A'); // queue + outbox records
-await cache.clearScope('account:A');                            // cached entries
+await cache.clearScope('account:A', refetchWatchers: false);    // cached entries
 
 // Only now sign in / recover for the next account. The returned future
 // resolves after the outbox deletes land, so recovery cannot race them.
 ```
+
+`refetchWatchers: false` keeps widgets that are still on screen from loading
+the old account's data again; requests already running for the scope do not
+store their response.
 
 `scoped.clearPendingMutations()` is the scoped shorthand (returns the
 number discarded); `scoped.clearAllPendingMutations()` is the all-scopes
@@ -829,15 +855,14 @@ final opportunistic = Syncache<User>(
 ### Known limitations
 
 - **Replay without optimistic snapshots re-derives values.** Outbox records
-  stored without `optimisticSnapshot:` fall back to re-deriving
+  stored without a snapshot fall back to re-deriving
   `apply(currentCached)` at recovery, which can double-apply base-dependent
   mutations (increments, appends) when the cache retained the optimistic
-  state. Always pass a snapshot for exact replay (see
+  state. Configure `encodeOptimisticSnapshot` for exact replay (see
   [Offline writes that survive restarts](#offline-writes-that-survive-restarts)).
-- **Concurrent `mutate()` calls on the same key have racy optimistic
-  views.** Parallel mutates each apply from the value they read, so the
-  cached value may briefly lag the full sum; the queue re-bases on send and
-  converges to the exact fold after the flush.
+- **Invalidations are not persisted.** `invalidates:` and `invalidateTags:`
+  are not part of the outbox record, so a write replayed after a restart does
+  not perform them.
 - **Invalidation does not cancel queued mutations.** An invalidated key with
   queued offline writes still delivers them on reconnect; the
   server-confirmed value overwrites the (invalidated) cached entry.
