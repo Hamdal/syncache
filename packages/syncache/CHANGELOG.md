@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- `PendingMutationRecord.invalidates` and `invalidateTags`. Custom
+  `MutationOutbox` implementations should store them; records without them
+  keep working.
+
+### Fixed
+
+- A durable write that is replayed after a restart performs its `invalidates:`
+  and `invalidateTags:`. They used to be lost with the process.
+
 ## 0.7.1
 
 This release is about not losing, duplicating, or resurrecting data. Two

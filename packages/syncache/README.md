@@ -172,6 +172,10 @@ await cache.mutate(
 Every enqueued mutation is mirrored to the outbox and removed once it is
 finished: sent, rejected, failed with a non-retryable error, or discarded.
 
+A write that is replayed after a restart still performs its `invalidates:` and
+`invalidateTags:`. If you wrote your own `MutationOutbox`, store those two
+record fields as well.
+
 **Running out of retries does not lose the write.** Its handle settles with
 `MutationFailure`, but the mutation stays queued and is attempted again on
 every later flush and after a restart. Until it gets through, later writes to
@@ -860,9 +864,6 @@ final opportunistic = Syncache<User>(
   mutations (increments, appends) when the cache retained the optimistic
   state. Configure `encodeOptimisticSnapshot` for exact replay (see
   [Offline writes that survive restarts](#offline-writes-that-survive-restarts)).
-- **Invalidations are not persisted.** `invalidates:` and `invalidateTags:`
-  are not part of the outbox record, so a write replayed after a restart does
-  not perform them.
 - **Invalidation does not cancel queued mutations.** An invalidated key with
   queued offline writes still delivers them on reconnect; the
   server-confirmed value overwrites the (invalidated) cached entry.
