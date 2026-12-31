@@ -75,6 +75,8 @@ enum PendingMutationStatus {
   /// Mutation failed and will be retried.
   retrying,
 
-  /// Mutation exceeded retry limit and will be removed.
+  /// Mutation used up its retries. Without an outbox it is removed; with one
+  /// it stays queued and is attempted again on the next flush (see
+  /// `MutationRetryConfig.keepWhenExhausted`).
   failed,
 }

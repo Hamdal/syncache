@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'conflict_resolver.dart';
 import 'exceptions.dart';
+import 'key_lock.dart';
 import 'metadata.dart';
 import 'mutation.dart';
 import 'mutation_handle.dart';
@@ -16,7 +17,18 @@ import 'retry.dart';
 import 'store.dart';
 import 'stored.dart';
 
-int _mutationIdCounter = 0;
+int _lastIdMicros = 0;
+final String _idSuffix = generateOperationId().substring(0, 8);
+
+/// Generates a queue id that is unique across process restarts — a durable
+/// outbox can still hold records from earlier runs — and sorts in creation
+/// order, which the `(seq, queuedAt, id)` replay order relies on for ties.
+String _generateMutationId() {
+  final now = DateTime.now().microsecondsSinceEpoch;
+  _lastIdMicros = now > _lastIdMicros ? now : _lastIdMicros + 1;
+  final time = _lastIdMicros.toRadixString(36).padLeft(12, '0');
+  return 'mut_${time}_$_idSuffix';
+}
 
 class PendingMutation<T> {
   final String id;
@@ -76,7 +88,8 @@ class PendingMutation<T> {
   final ConflictResolver<T>? conflictResolver;
 
   /// Whether this mutation was explicitly discarded from the queue
-  /// ([MutationQueue.clear], [MutationQueue.removeById], retry exhaustion).
+  /// ([MutationQueue.clear], [MutationQueue.removeById]) or finished, so its
+  /// outbox record must not exist anymore.
   ///
   /// Used by the outbox save path: a record whose save completes after its
   /// mutation was discarded must be deleted again. [MutationQueue.dispose]
@@ -96,8 +109,21 @@ class PendingMutation<T> {
   /// Enforced in the processing loop; see the `Retry` verdict and catch
   /// branches.
   bool discardOnSettle = false;
-  final List<String>? invalidates;
-  final List<String>? invalidateTags;
+
+  /// Whether the scope this mutation belongs to was reset while its request
+  /// was in flight. A late success then never re-creates the cache entry the
+  /// reset removed.
+  bool scopeCleared = false;
+
+  /// Whether the retry budget ran out for a mutation that has a durable
+  /// record. It stays queued and is attempted again by the next processing
+  /// pass instead of being lost.
+  bool parked = false;
+
+  /// What confirming this mutation invalidates. A survivor also takes over
+  /// what the mutation it superseded would have invalidated.
+  List<String>? invalidates;
+  List<String>? invalidateTags;
 
   final Completer<MutationOutcome<T>> _outcomeCompleter =
       Completer<MutationOutcome<T>>();
@@ -188,7 +214,7 @@ class PendingMutation<T> {
         // formal is impossible.
         // ignore: prefer_initializing_formals
         operationId = operationId,
-        id = id ?? 'mut_${++_mutationIdCounter}',
+        id = id ?? _generateMutationId(),
         queuedAt = DateTime.now(),
         status = PendingMutationStatus.pending {
     // Loud in ALL modes (not an assert): a decoded outbox record carrying
@@ -200,17 +226,13 @@ class PendingMutation<T> {
         'together.',
       );
     }
-    // Replayed mutations keep their original (possibly from a previous
-    // process) id; seed the counter past it so freshly generated ids can
-    // never collide with a still-pending replayed one.
-    final match = RegExp(r'^mut_(\d+)$').firstMatch(this.id);
-    final n = match == null ? null : int.parse(match.group(1)!);
-    if (n != null && n > _mutationIdCounter) _mutationIdCounter = n;
   }
 
   /// The handle callers receive from `Syncache.mutate`.
   MutationHandle<T> get handle =>
       MutationHandle<T>.fromCompleter(_outcomeCompleter);
+
+  bool get isSettled => _outcomeCompleter.isCompleted;
 
   /// Settles the handle exactly once; later settlement attempts are
   /// ignored (e.g. a removed in-flight mutation whose send still succeeds).
@@ -274,11 +296,42 @@ class MutationQueue<T> {
 
   final void Function(void Function(SyncacheObserver observer)) notifyObservers;
   final NotifyCallback notifyWatchers;
+
+  /// Deletes the entries a confirmed mutation invalidates. Refetching the
+  /// affected watchers happens in the background and is not awaited.
   final InvalidationCallback performInvalidations;
+
+  /// Serializes cache writes per key with the rest of the cache.
+  final KeyLock lock;
+
+  /// Reports a local write to a key, so older in-flight fetches do not
+  /// overwrite it.
+  final void Function(String key) markWritten;
 
   final List<PendingMutation<T>> _pendingMutations = [];
   bool _isProcessingQueue = false;
+
+  /// Whether a flush was requested while a pass was running, so the pass
+  /// gives parked mutations another attempt before it ends.
+  bool _flushRequested = false;
+  bool _disposed = false;
   int _seqCounter = 0;
+
+  /// Completes once [_seqCounter] accounts for the records already in the
+  /// outbox, so new records always sort after them.
+  Future<void>? _seqSeeded;
+
+  /// Ids this queue has already taken over; recovery skips their records.
+  final Set<String> _ownedIds = {};
+
+  /// Scopes reset while a [recover] call is running.
+  final Set<String> _scopesClearedDuringRecovery = {};
+  int _activeRecoveries = 0;
+
+  /// The mutation currently waiting out a backoff, and its wake-up.
+  PendingMutation<T>? _sleeping;
+  Completer<void>? _wake;
+
   StreamController<List<PendingMutationInfo>>? _pendingMutationsController;
   StreamController<bool>? _isSyncedController;
   MutationQueue({
@@ -288,6 +341,8 @@ class MutationQueue<T> {
     required this.notifyObservers,
     required this.notifyWatchers,
     required this.performInvalidations,
+    required this.lock,
+    required this.markWritten,
     this.outbox,
     this.decodeOptimisticSnapshot,
     this.conflictResolver,
@@ -295,6 +350,29 @@ class MutationQueue<T> {
 
   int get count => _pendingMutations.length;
   bool get hasPending => _pendingMutations.isNotEmpty;
+
+  /// Whether a mutation for cache [key] is still queued.
+  bool hasPendingFor(String key) => _pendingMutations.any((m) => m.key == key);
+
+  /// Re-applies the queued mutations for [key] on top of [value].
+  T rebase(String key, T value) {
+    var result = value;
+    for (final pending in _pendingMutations) {
+      if (pending.key == key) result = _applyOver(pending, result);
+    }
+    return result;
+  }
+
+  /// Applies [pending] to [base], keeping [base] when `apply` throws: one
+  /// broken mutation must not take unrelated state down with it.
+  T _applyOver(PendingMutation<T> pending, T base) {
+    try {
+      return pending.mutation.apply(base);
+    } catch (e, st) {
+      notifyObservers((o) => o.onMutationError(pending.key, e, st));
+      return base;
+    }
+  }
 
   List<PendingMutationInfo> get snapshot =>
       _pendingMutations.map((m) => m.toInfo()).toList();
@@ -340,14 +418,15 @@ class MutationQueue<T> {
   /// Enqueues [mutation] and, when an outbox is configured, persists its
   /// record before the returned future completes — so a crash after
   /// `mutate()` resolves can never lose the write. The processing pass
-  /// starts once the save has landed. Failures are reported via
-  /// `onOutboxError` and never propagate.
+  /// starts once the save has landed and is not awaited. Failures are
+  /// reported via `onOutboxError` and never propagate.
   ///
   /// Keyed coalescing: when [mutation] carries an `entityKey` and a
   /// superseding pending mutation exists for the same entity (per the
   /// `MutationKind` precedence rules), it replaces that mutation — newest
   /// intent wins, FIFO order relative to other entities preserved.
   Future<void> add(PendingMutation<T> mutation) {
+    _ownedIds.add(mutation.id);
     final victim = _findCoalescingVictim(mutation);
     if (victim != null) {
       _supersede(victim, mutation);
@@ -357,11 +436,11 @@ class MutationQueue<T> {
       _notifyChanged();
     }
     if (outbox == null) {
-      processQueue();
+      unawaited(_startPass());
       return Future.value();
     }
     if (victim == null) {
-      return _saveToOutbox(mutation).then((_) => processQueue());
+      return _saveToOutbox(mutation).then((_) => unawaited(_startPass()));
     }
     // crash-safe (save-survivor-first) order: the survivor's record lands BEFORE the
     // superseded record is deleted. A crash between the two leaves both on
@@ -378,7 +457,7 @@ class MutationQueue<T> {
       if (saved || mutation.discarded) {
         return _deleteFromOutbox(victim.id);
       }
-    }).then((_) => processQueue());
+    }).then((_) => unawaited(_startPass()));
   }
 
   /// Finds the pending mutation [mutation] supersedes, if any: the
@@ -437,10 +516,20 @@ class MutationQueue<T> {
     final index = _pendingMutations.indexOf(victim);
     _pendingMutations[index] = survivor;
     survivor.seq = victim.seq;
+    survivor.invalidates = _union(victim.invalidates, survivor.invalidates);
+    survivor.invalidateTags =
+        _union(victim.invalidateTags, survivor.invalidateTags);
     victim.discarded = true;
     notifyObservers((o) => o.onMutationSuperseded(victim.key, survivor.id));
     victim.settle(MutationSuperseded<T>(survivor.id));
+    _wakeIfSleeping(victim);
     _notifyChanged();
+  }
+
+  static List<String>? _union(List<String>? a, List<String>? b) {
+    if (a == null) return b;
+    if (b == null) return a;
+    return {...a, ...b}.toList();
   }
 
   /// Persists [mutation] to the outbox. Failures are reported via
@@ -448,6 +537,7 @@ class MutationQueue<T> {
   /// `false` — callers must not treat the record as durable on `false`
   /// (see [add]'s victim-delete gating).
   Future<bool> _saveToOutbox(PendingMutation<T> mutation) async {
+    await (_seqSeeded ??= _seedSeq());
     try {
       await outbox!.save(mutation.toRecord());
       // The mutation may have been discarded while the save was in flight;
@@ -462,6 +552,40 @@ class MutationQueue<T> {
       notifyObservers((o) => o.onOutboxError(e));
       return false;
     }
+  }
+
+  /// Moves the seq counter past the records already in the outbox. Mutations
+  /// enqueued before the first [recover] would otherwise share seqs with
+  /// them and replay in the wrong order after the next restart.
+  Future<void> _seedSeq() async {
+    try {
+      _reserveSeqs(await outbox!.loadAll());
+    } catch (_) {
+      // Unreadable outbox: recover() reports it. Ordering against records
+      // that cannot be read is moot.
+    }
+  }
+
+  void _reserveSeqs(List<PendingMutationRecord> records) {
+    var highest = 0;
+    for (final record in records) {
+      if (!_ownedIds.contains(record.id) && record.seq > highest) {
+        highest = record.seq;
+      }
+    }
+    if (highest == 0) return;
+    for (final pending in _pendingMutations) {
+      pending.seq += highest;
+    }
+    _seqCounter += highest;
+  }
+
+  /// Drops [mutation]'s durable record: it finished or was discarded. Also
+  /// covers a save that is still in flight (see [_saveToOutbox]).
+  Future<void> _retireRecord(PendingMutation<T> mutation) async {
+    mutation.discarded = true;
+    _wakeIfSleeping(mutation);
+    if (outbox != null) await _deleteFromOutbox(mutation.id);
   }
 
   /// Removes [id]'s record from the outbox. Failures are reported via
@@ -501,11 +625,8 @@ class MutationQueue<T> {
         _pendingMutations.where((m) => !inFlight.contains(m)).toList();
     _pendingMutations.removeWhere((m) => !inFlight.contains(m));
     for (final mutation in removed) {
-      mutation.discarded = true;
       mutation.settle(MutationDiscarded<T>());
-      if (outbox != null) {
-        unawaited(_deleteFromOutbox(mutation.id));
-      }
+      unawaited(_retireRecord(mutation));
     }
     // The in-flight keeper must not re-enter the retry loop after the
     // clear either — its attempt may land, but a failure ends it.
@@ -522,11 +643,8 @@ class MutationQueue<T> {
   bool removeFirst() {
     if (_pendingMutations.isEmpty) return false;
     final removed = _pendingMutations.removeAt(0);
-    removed.discarded = true;
     removed.settle(MutationDiscarded<T>());
-    if (outbox != null) {
-      unawaited(_deleteFromOutbox(removed.id));
-    }
+    unawaited(_retireRecord(removed));
     _notifyChanged();
     return true;
   }
@@ -541,11 +659,8 @@ class MutationQueue<T> {
     final index = _pendingMutations.indexWhere((m) => m.id == id);
     if (index < 0) return false;
     final removed = _pendingMutations.removeAt(index);
-    removed.discarded = true;
     removed.settle(MutationDiscarded<T>());
-    if (outbox != null) {
-      unawaited(_deleteFromOutbox(removed.id));
-    }
+    unawaited(_retireRecord(removed));
     _notifyChanged();
     return true;
   }
@@ -569,11 +684,15 @@ class MutationQueue<T> {
   /// **during this call**, so a process death mid-request cannot replay
   /// the signed-out account's write into the next session either.
   ///
+  /// Records of the scope that are only on disk — not recovered yet, or left
+  /// behind because their replay failed — are deleted and counted as well.
+  ///
   /// If an outbox delete fails, the record remains and is reported
   /// via `SyncacheObserver.onOutboxError` (outbox failures never block
   /// cache operations).
   Future<int> clearScopeMutations(String scope) async {
     final prefix = '$scope:';
+    if (_activeRecoveries > 0) _scopesClearedDuringRecovery.add(prefix);
     final removed = <PendingMutation<T>>[];
     final inFlight = <PendingMutation<T>>[];
     _pendingMutations.removeWhere((m) {
@@ -584,6 +703,7 @@ class MutationQueue<T> {
         // now (a crash mid-request must not replay it).
         m.discarded = true;
         m.discardOnSettle = true;
+        m.scopeCleared = true;
         inFlight.add(m);
         return false;
       }
@@ -596,8 +716,10 @@ class MutationQueue<T> {
       // it lands.
       m.discarded = true;
       m.settle(MutationDiscarded<T>());
+      _wakeIfSleeping(m);
     }
     if (removed.isNotEmpty) _notifyChanged();
+    var onDiskOnly = 0;
     if (outbox != null) {
       // In-flight records first: once these deletes land, recovery —
       // whenever it runs — can no longer see this scope's records.
@@ -607,8 +729,24 @@ class MutationQueue<T> {
       for (final m in removed) {
         await _deleteFromOutbox(m.id);
       }
+      final handled = {
+        for (final m in inFlight) m.id,
+        for (final m in removed) m.id,
+      };
+      try {
+        for (final record in await outbox!.loadAll()) {
+          if (!record.key.startsWith(prefix)) continue;
+          if (handled.contains(record.id)) continue;
+          // Enqueued after this reset started: it belongs to a new session.
+          if (_pendingMutations.any((m) => m.id == record.id)) continue;
+          await _deleteFromOutbox(record.id);
+          onDiskOnly++;
+        }
+      } catch (e) {
+        notifyObservers((o) => o.onOutboxError(e));
+      }
     }
-    return removed.length + inFlight.length;
+    return removed.length + inFlight.length + onDiskOnly;
   }
 
   /// Re-enqueues persisted outbox records as live pending mutations.
@@ -626,9 +764,12 @@ class MutationQueue<T> {
   /// re-deriving `apply(currentCached)` — see [Syncache.mutate] for why
   /// providing a snapshot matters.
   ///
-  /// Records whose resolver throws — or whose cache entry is gone — are
-  /// reported via `onOutboxReplayFailed` and left in the outbox; they are
-  /// never dropped silently.
+  /// Records whose resolver throws — or that carry no snapshot and whose
+  /// cache entry is gone — are reported via `onOutboxReplayFailed` and left
+  /// in the outbox; they are never dropped silently.
+  ///
+  /// Safe to call more than once: records this queue already took over are
+  /// skipped, and recovered mutations sort before ones enqueued since.
   ///
   /// After recovery the queue is flushed immediately if the network is
   /// online. Records stay in the outbox until each send succeeds, so a
@@ -643,60 +784,38 @@ class MutationQueue<T> {
     final outbox = this.outbox;
     if (outbox == null) return 0;
 
-    final records = await outbox.loadAll();
+    _activeRecoveries++;
     var reEnqueued = 0;
-    for (final record in records) {
-      try {
-        final cached = await store.read(record.key);
-        if (cached == null) {
-          throw StateError(
-            'No cache entry for key "${record.key}"; '
-            'cannot re-derive the value to send.',
-          );
-        }
-        final mutation = await resolve(record);
-        final T optimisticValue;
-        if (record.optimisticSnapshot != null) {
-          final decode = decodeOptimisticSnapshot;
-          if (decode == null) {
-            throw StateError(
-              'Record ${record.id} carries an optimisticSnapshot but the '
-              'Syncache was constructed without decodeOptimisticSnapshot. '
-              'Configure the codec — otherwise replay would fall back to '
-              're-derivation and could double-apply.',
-            );
-          }
-          // Exact pre-death optimistic value: no re-derivation.
-          optimisticValue = decode(record.optimisticSnapshot);
-        } else {
-          // Documented fallback (no snapshot stored): re-derive the value
-          // from the current cached state. Note this can double-apply when
-          // the cache retained the optimistic write — prefer snapshots.
-          optimisticValue = mutation.apply(cached.value);
-        }
-        // Seed the seq counter past replayed records so mutations enqueued
-        // later in this process order after them.
-        if (record.seq > _seqCounter) _seqCounter = record.seq;
-        _pendingMutations.add(PendingMutation<T>.recovered(
-          key: record.key,
-          mutation: mutation,
-          optimisticValue: optimisticValue,
-          payload: record.payload,
-          optimisticSnapshot: record.optimisticSnapshot,
-          entityKey: record.entityKey,
-          mutationKind: record.mutationKind,
-          // Verbatim: a legacy record's null stays null — minting here
-          // would differ on every replay and silently break server-side
-          // dedupe (see MutationSendContext.operationId).
-          operationId: record.operationId,
-          seq: record.seq,
-          id: record.id,
-        ));
-        reEnqueued++;
-        _notifyChanged();
-      } catch (e) {
-        notifyObservers((o) => o.onOutboxReplayFailed(record, e));
+    try {
+      final records = await outbox.loadAll();
+      if (_seqSeeded == null) {
+        _reserveSeqs(records);
+        _seqSeeded = Future.value();
+      } else {
+        await _seqSeeded;
       }
+      for (final record in records) {
+        if (_disposed) break;
+        if (_ownedIds.contains(record.id)) continue;
+        try {
+          final pending = await _rebuild(record, resolve);
+          // Re-check after the awaits: a concurrent recover() may have taken
+          // the record, or its scope may have been reset.
+          if (_disposed || _ownedIds.contains(record.id)) continue;
+          if (_scopesClearedDuringRecovery.any(record.key.startsWith)) {
+            continue;
+          }
+          _ownedIds.add(record.id);
+          _insertBySeq(pending);
+          reEnqueued++;
+          _notifyChanged();
+        } catch (e) {
+          notifyObservers((o) => o.onOutboxReplayFailed(record, e));
+        }
+      }
+    } finally {
+      _activeRecoveries--;
+      if (_activeRecoveries == 0) _scopesClearedDuringRecovery.clear();
     }
     if (reEnqueued > 0) {
       unawaited(processQueue());
@@ -704,7 +823,69 @@ class MutationQueue<T> {
     return reEnqueued;
   }
 
+  Future<PendingMutation<T>> _rebuild(
+    PendingMutationRecord record,
+    Future<Mutation<T>> Function(PendingMutationRecord record) resolve,
+  ) async {
+    final T optimisticValue;
+    final Mutation<T> mutation;
+    if (record.optimisticSnapshot != null) {
+      final decode = decodeOptimisticSnapshot;
+      if (decode == null) {
+        throw StateError(
+          'Record ${record.id} carries an optimisticSnapshot but the '
+          'Syncache was constructed without decodeOptimisticSnapshot. '
+          'Configure the codec — otherwise replay would fall back to '
+          're-derivation and could double-apply.',
+        );
+      }
+      mutation = await resolve(record);
+      // Exact pre-death optimistic value: no re-derivation, and no need for
+      // the cache entry to still exist.
+      optimisticValue = decode(record.optimisticSnapshot);
+    } else {
+      final cached = await store.read(record.key);
+      if (cached == null) {
+        throw StateError(
+          'No cache entry for key "${record.key}"; '
+          'cannot re-derive the value to send.',
+        );
+      }
+      mutation = await resolve(record);
+      // Documented fallback (no snapshot stored): re-derive the value from
+      // the current cached state. Note this can double-apply when the cache
+      // retained the optimistic write — prefer snapshots.
+      optimisticValue = mutation.apply(cached.value);
+    }
+    return PendingMutation<T>.recovered(
+      key: record.key,
+      mutation: mutation,
+      optimisticValue: optimisticValue,
+      payload: record.payload,
+      optimisticSnapshot: record.optimisticSnapshot,
+      entityKey: record.entityKey,
+      mutationKind: record.mutationKind,
+      // Verbatim: a legacy record's null stays null — minting here would
+      // differ on every replay and silently break server-side dedupe (see
+      // MutationSendContext.operationId).
+      operationId: record.operationId,
+      seq: record.seq,
+      id: record.id,
+    );
+  }
+
+  /// Inserts a recovered mutation after everything with the same or a lower
+  /// seq, keeping list order equal to replay order.
+  void _insertBySeq(PendingMutation<T> mutation) {
+    var index = _pendingMutations.length;
+    while (index > 0 && _pendingMutations[index - 1].seq > mutation.seq) {
+      index--;
+    }
+    _pendingMutations.insert(index, mutation);
+  }
+
   void dispose() {
+    _disposed = true;
     // Settle every outstanding handle (including an in-flight mutation's)
     // so callers awaiting MutationHandle.outcome are never left hanging.
     for (final mutation in _pendingMutations) {
@@ -714,7 +895,8 @@ class MutationQueue<T> {
     // Deliberately NOT clearing the outbox here: preserving records across
     // dispose/recreate is what lets a fresh Syncache replay unsynced
     // writes after a process restart (see [recover]).
-    _isProcessingQueue = false;
+    final sleeping = _sleeping;
+    if (sleeping != null) _wakeIfSleeping(sleeping);
     _pendingMutationsController?.close();
     _pendingMutationsController = null;
     _isSyncedController?.close();
@@ -737,128 +919,226 @@ class MutationQueue<T> {
   /// is offline) this returns immediately and the existing pass keeps
   /// running. Used by [Syncache.processPendingMutations] and by the
   /// automatic reconnect flush for [ReactiveNetwork] networks.
+  ///
+  /// Mutations go out in enqueue order. One whose retry budget ran out stays
+  /// queued when it has a durable record: it holds back later mutations for
+  /// the same cache key or entity (their order matters), lets unrelated ones
+  /// pass, and gets one attempt per new pass.
   Future<void> processQueue() async {
-    if (_isProcessingQueue || !network.isOnline) return;
+    if (_isProcessingQueue) {
+      _flushRequested = true;
+      return;
+    }
+    await _startPass();
+  }
+
+  Future<void> _startPass() async {
+    if (_isProcessingQueue || _disposed || !network.isOnline) return;
     _isProcessingQueue = true;
-
-    while (_pendingMutations.isNotEmpty && network.isOnline) {
-      final pending = _pendingMutations.first;
-
-      pending.status = PendingMutationStatus.syncing;
-      pending.lastAttemptAt = DateTime.now();
-      _notifyChanged();
-
-      try {
-        // The honest attempt counter advances on every send, budget- or
-        // verdict-driven; it feeds the context and (for server-advised
-        // retries) the backoff curve.
-        final ctx = MutationSendContext<T>(
-          value: pending.optimisticValue,
-          operationId: pending.operationId,
-          entityKey: pending.entityKey,
-          mutationKind: pending.mutationKind,
-          attempt: pending.sendAttempts,
-        );
-        pending.sendAttempts++;
-        final verdict = await pending.mutation.send(ctx);
-
-        var rescheduleOffline = false;
-        switch (verdict) {
-          case Applied<T>(:final value):
-            await _settleConfirmed(
-              pending,
-              value,
-              MutationSuccess(value),
-              (key) => notifyObservers((o) => o.onMutationSuccess(key)),
-            );
-          case Rejected<T>(:final reason):
-            // Deterministic rejection (4xx-class): settle once, never
-            // retry, no budget burn. See _rejectPending.
-            _rejectPending(pending, reason);
-          case Retry<T>(:final after):
-            // Cleared while in flight (account teardown / cancel-all):
-            // pacing a dead mutation is pointless — drop it instead.
-            if (pending.discardOnSettle) {
-              _discardInFlight(pending);
-              break;
-            }
-            // Server-advised pacing: does NOT consume the retry budget
-            // (no retryCount++) and fires no onMutationRetry — that event
-            // reports errors, and pacing is not an error. The backoff is
-            // keyed on the honest attempt counter so a stream of `Retry()`
-            // verdicts backs off instead of spinning at the floor delay.
-            pending.status = PendingMutationStatus.retrying;
-            _notifyChanged();
-
-            final delay = after ?? retryConfig.delay(pending.sendAttempts - 1);
-            await Future<void>.delayed(delay);
-            if (!network.isOnline) rescheduleOffline = true;
-        }
-
-        if (rescheduleOffline) {
-          // Leave the mutation queued; the while-condition below stops the
-          // pass offline. It is re-attempted on the next flush (reconnect
-          // or manual).
-          pending.status = PendingMutationStatus.pending;
-          _notifyChanged();
-          break;
-        }
-      } catch (e, st) {
-        pending.lastError = e;
-
-        // Cleared while in flight: the caller made the terminal decision
-        // (cancel-all / account teardown) — no retry, no conflict
-        // resolution. Drop it.
-        if (pending.discardOnSettle) {
-          _discardInFlight(pending);
-          continue;
-        }
-
-        // A conflict is the server's verdict on a stale write, not a
-        // transient failure: retrying the same send would just conflict
-        // again. Resolve it (or fail terminally) — never plain-retry.
-        if (e is SyncacheConflictException<T>) {
-          await _handleConflict(pending, e, st);
-          continue;
-        }
-
-        notifyObservers((o) => o.onMutationError(pending.key, e, st));
-
-        final shouldRetry = retryConfig.shouldRetry(e) &&
-            pending.retryCount < retryConfig.maxAttempts;
-
-        if (!shouldRetry) {
-          _removeAndFail(pending, e, st);
-          continue;
-        }
-
-        pending.status = PendingMutationStatus.retrying;
-        _notifyChanged();
-
-        final delay = retryConfig.delay(pending.retryCount);
-        notifyObservers((o) =>
-            o.onMutationRetry(pending.key, pending.retryCount, e, delay));
-
-        pending.retryCount++;
-        await Future<void>.delayed(delay);
-
-        if (!network.isOnline) {
-          pending.status = PendingMutationStatus.pending;
-          _notifyChanged();
+    _flushRequested = false;
+    _unpark();
+    try {
+      while (!_disposed && network.isOnline) {
+        final pending = _nextSendable();
+        if (pending != null) {
+          await _attempt(pending);
+        } else if (_flushRequested) {
+          _flushRequested = false;
+          _unpark();
+        } else {
           break;
         }
       }
+    } finally {
+      _isProcessingQueue = false;
+    }
+  }
+
+  void _unpark() {
+    for (final pending in _pendingMutations) {
+      pending.parked = false;
+    }
+  }
+
+  /// Whether a processing pass is running right now.
+  bool get isProcessing => _isProcessingQueue;
+
+  PendingMutation<T>? _nextSendable() {
+    final heldKeys = <String>{};
+    final heldEntities = <String>{};
+    for (final pending in _pendingMutations) {
+      final entity = pending.entityKey;
+      if (!pending.parked &&
+          !heldKeys.contains(pending.key) &&
+          (entity == null || !heldEntities.contains(entity))) {
+        return pending;
+      }
+      heldKeys.add(pending.key);
+      if (entity != null) heldEntities.add(entity);
+    }
+    return null;
+  }
+
+  /// Sends [pending] once and settles, reschedules, or parks it.
+  ///
+  /// Only the send itself is inside the `try`: once the server has accepted
+  /// a write, no local failure may cause it to be sent again.
+  Future<void> _attempt(PendingMutation<T> pending) async {
+    pending.status = PendingMutationStatus.syncing;
+    pending.lastAttemptAt = DateTime.now();
+    _notifyChanged();
+
+    // The honest attempt counter advances on every send, budget- or
+    // verdict-driven; it feeds the context and (for server-advised
+    // retries) the backoff curve.
+    final ctx = MutationSendContext<T>(
+      value: pending.optimisticValue,
+      operationId: pending.operationId,
+      entityKey: pending.entityKey,
+      mutationKind: pending.mutationKind,
+      attempt: pending.sendAttempts++,
+    );
+
+    final MutationVerdict<T> verdict;
+    try {
+      verdict = await pending.mutation.send(ctx);
+    } catch (e, st) {
+      await _handleSendError(pending, e, st);
+      return;
     }
 
-    _isProcessingQueue = false;
+    switch (verdict) {
+      case Applied<T>(:final value):
+        await _settleConfirmed(
+          pending,
+          value,
+          MutationSuccess(value),
+          (key) => notifyObservers((o) => o.onMutationSuccess(key)),
+        );
+      case Rejected<T>(:final reason):
+        // Deterministic rejection (4xx-class): settle once, never
+        // retry, no budget burn. See _rejectPending.
+        await _rejectPending(pending, reason);
+      case Retry<T>(:final after):
+        // Discarded while in flight: pacing a dead mutation is pointless.
+        if (pending.discardOnSettle || pending.discarded) {
+          await _discardInFlight(pending);
+          return;
+        }
+        // Server-advised pacing: does NOT consume the retry budget
+        // (no retryCount++) and fires no onMutationRetry — that event
+        // reports errors, and pacing is not an error. The backoff is
+        // keyed on the honest attempt counter so a stream of `Retry()`
+        // verdicts backs off instead of spinning at the floor delay.
+        await _backOff(pending, after ?? _delay(pending.sendAttempts - 1));
+    }
+  }
+
+  Future<void> _handleSendError(
+    PendingMutation<T> pending,
+    Object e,
+    StackTrace st,
+  ) async {
+    pending.lastError = e;
+
+    // Discarded while in flight: the caller made the terminal decision
+    // (cancel-all / account teardown / removal) — no retry, no conflict
+    // resolution. Drop it.
+    if (pending.discardOnSettle || pending.discarded) {
+      await _discardInFlight(pending);
+      return;
+    }
+
+    // A conflict is the server's verdict on a stale write, not a
+    // transient failure: retrying the same send would just conflict
+    // again. Resolve it (or fail terminally) — never plain-retry.
+    if (e is SyncacheConflictException<T>) {
+      await _handleConflict(pending, e, st);
+      return;
+    }
+
+    notifyObservers((o) => o.onMutationError(pending.key, e, st));
+
+    if (!_isRetryable(e)) {
+      await _removeAndFail(pending, e, st);
+      return;
+    }
+    if (pending.retryCount >= retryConfig.maxAttempts) {
+      if (outbox != null && retryConfig.keepWhenExhausted) {
+        _park(pending, e, st);
+      } else {
+        await _removeAndFail(pending, e, st);
+      }
+      return;
+    }
+
+    final delay = _delay(pending.retryCount);
+    notifyObservers(
+        (o) => o.onMutationRetry(pending.key, pending.retryCount, e, delay));
+    pending.retryCount++;
+    await _backOff(pending, delay);
+  }
+
+  /// A throwing `retryIf` counts as "retryable": when in doubt, keep the
+  /// user's write.
+  bool _isRetryable(Object error) {
+    try {
+      return retryConfig.shouldRetry(error);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Duration _delay(int attempt) {
+    try {
+      return retryConfig.delay(attempt);
+    } catch (_) {
+      return MutationRetryConfig.defaultDelay(attempt);
+    }
+  }
+
+  /// Waits out [delay] before [pending] is attempted again. Returns early
+  /// when it is discarded or superseded meanwhile, so nothing behind it
+  /// waits for a retry that will never happen.
+  Future<void> _backOff(PendingMutation<T> pending, Duration delay) async {
+    pending.status = PendingMutationStatus.retrying;
+    _notifyChanged();
+    if (_disposed || pending.discarded) return;
+
+    final wake = Completer<void>();
+    final timer = Timer(delay, () {
+      if (!wake.isCompleted) wake.complete();
+    });
+    _sleeping = pending;
+    _wake = wake;
+    await wake.future;
+    timer.cancel();
+    _sleeping = null;
+    _wake = null;
+
+    if (!network.isOnline && _pendingMutations.contains(pending)) {
+      // Leave the mutation queued; it is re-attempted on the next flush
+      // (reconnect or manual).
+      pending.status = PendingMutationStatus.pending;
+      _notifyChanged();
+    }
+  }
+
+  void _wakeIfSleeping(PendingMutation<T> mutation) {
+    if (!identical(_sleeping, mutation)) return;
+    final wake = _wake;
+    if (wake != null && !wake.isCompleted) wake.complete();
   }
 
   /// Writes the server-confirmed state for [pending] and settles its
   /// handle. Mutations enqueued behind it for the same key are re-applied
   /// on top of [confirmedValue] (their optimistic values updated too), the
   /// composite value is stored, and watchers plus the mutation's
-  /// invalidations run. Finally the mutation is removed from the queue and
-  /// its outbox record deleted.
+  /// invalidations run.
+  ///
+  /// The outbox record goes first: the server has the write, so from here on
+  /// a crash or a local failure must not send it again. Local failures are
+  /// reported via `onMutationError` and never change [outcome].
   ///
   /// [outcome] is the terminal handle settlement ([MutationSuccess] or
   /// [MutationResolved]); [onConfirmed] fires the matching observer event
@@ -871,56 +1151,87 @@ class MutationQueue<T> {
     MutationOutcome<T> outcome,
     void Function(String key) onConfirmed,
   ) async {
-    var currentValue = confirmedValue;
-
-    // Re-apply pending mutations for the same key to preserve optimistic
-    // updates from mutations that were added while this one was in flight.
-    final pendingSnapshot = _pendingMutations.toList();
-    for (final pendingMutation in pendingSnapshot) {
-      if (pendingMutation.key == pending.key && pendingMutation != pending) {
-        currentValue = pendingMutation.mutation.apply(currentValue);
-        pendingMutation.optimisticValue = currentValue;
-      }
+    await _retireRecord(pending);
+    try {
+      await lock.run(
+          pending.key, () => _writeConfirmed(pending, confirmedValue));
+    } catch (e, st) {
+      notifyObservers((o) => o.onMutationError(pending.key, e, st));
     }
-
-    final cached = await store.read(pending.key);
-    final meta = Metadata(
-      version: (cached?.meta.version ?? 0) + 1,
-      storedAt: DateTime.now(),
-      ttl: cached?.meta.ttl,
-      etag: cached?.meta.etag,
-      lastModified: cached?.meta.lastModified,
-    );
-
-    await store.write(pending.key, Stored(value: currentValue, meta: meta));
-    notifyObservers((o) => o.onStore(pending.key));
     onConfirmed(pending.key);
-    await notifyWatchers(pending.key);
-    await performInvalidations(pending.invalidates, pending.invalidateTags);
-
-    // Remove by identity: if this mutation was removed from the queue
-    // while in flight, removing the first element would drop an
-    // unrelated mutation instead.
-    _pendingMutations.remove(pending);
-    if (outbox != null) {
-      unawaited(_deleteFromOutbox(pending.id));
+    try {
+      await notifyWatchers(pending.key);
+      await performInvalidations(pending.invalidates, pending.invalidateTags);
+    } catch (e, st) {
+      notifyObservers((o) => o.onMutationError(pending.key, e, st));
     }
+
     pending.settle(outcome);
     _notifyChanged();
+  }
+
+  Future<void> _writeConfirmed(PendingMutation<T> pending, T confirmed) async {
+    try {
+      var currentValue = confirmed;
+      // Re-apply pending mutations for the same key to preserve optimistic
+      // updates from mutations that were added while this one was in flight.
+      for (final later in _pendingMutations.toList()) {
+        if (later.key != pending.key || identical(later, pending)) continue;
+        currentValue = _applyOver(later, currentValue);
+        later.optimisticValue = currentValue;
+      }
+
+      final cached = await store.read(pending.key);
+      if (cached == null && pending.scopeCleared) return;
+      markWritten(pending.key);
+      await store.write(
+        pending.key,
+        Stored(
+          value: currentValue,
+          meta: Metadata(
+            version: (cached?.meta.version ?? 0) + 1,
+            storedAt: DateTime.now(),
+            ttl: cached?.meta.ttl,
+          ),
+        ),
+      );
+      notifyObservers((o) => o.onStore(pending.key));
+    } finally {
+      // By identity: it may have been removed from the queue while in
+      // flight. Inside the lock, so a fetch committing next does not
+      // re-apply a mutation the server already confirmed.
+      _pendingMutations.remove(pending);
+    }
   }
 
   /// Settles [pending] as a terminal failure and removes it from the queue
   /// and the outbox. Used for non-retryable send errors and for conflicts
   /// that could not be resolved; in both cases the mutation is done — no
   /// further attempts are made.
-  void _removeAndFail(PendingMutation<T> pending, Object e, StackTrace st) {
+  Future<void> _removeAndFail(
+      PendingMutation<T> pending, Object e, StackTrace st) async {
     pending.status = PendingMutationStatus.failed;
     _notifyChanged();
 
     _pendingMutations.remove(pending);
-    if (outbox != null) {
-      unawaited(_deleteFromOutbox(pending.id));
-    }
+    _failHandle(pending, e, st);
+    _notifyChanged();
+    await _retireRecord(pending);
+  }
+
+  /// Keeps [pending] queued (status `failed`) after its retry budget ran
+  /// out. The handle settles with [MutationFailure] so callers are not left
+  /// waiting, but the write is not lost: later passes and restarts try again.
+  void _park(PendingMutation<T> pending, Object e, StackTrace st) {
+    pending.parked = true;
+    pending.status = PendingMutationStatus.failed;
+    _failHandle(pending, e, st);
+    _notifyChanged();
+  }
+
+  /// Reports the failure once, however many passes a kept mutation sees.
+  void _failHandle(PendingMutation<T> pending, Object e, StackTrace st) {
+    if (pending.isSettled) return;
     notifyObservers((o) =>
         o.onMutationRetryExhausted(pending.key, pending.retryCount + 1, e));
     pending.settle(MutationFailure<T>(
@@ -928,23 +1239,20 @@ class MutationQueue<T> {
       stackTrace: st,
       retried: pending.retryCount,
     ));
-    _notifyChanged();
   }
 
-  /// Drops an in-flight mutation that was cleared while its request was
-  /// being sent (`discardOnSettle`): removed from the queue and the
-  /// outbox, handle settled with [MutationDiscarded]. No retry, no
-  /// conflict resolution, no failure events — the caller that cleared it
-  /// already made the terminal decision. The outbox delete is idempotent:
-  /// [clearScopeMutations] already deleted the record during the clear,
-  /// so a crash can never replay it; [clear] deletes here on failure.
-  void _discardInFlight(PendingMutation<T> pending) {
+  /// Drops an in-flight mutation that was cleared or removed while its
+  /// request was being sent: gone from the queue and the outbox, handle
+  /// settled with [MutationDiscarded]. No retry, no conflict resolution, no
+  /// failure events — the caller that cleared it already made the terminal
+  /// decision. The outbox delete is idempotent: [clearScopeMutations]
+  /// already deleted the record during the clear, so a crash can never
+  /// replay it; [clear] deletes here on failure.
+  Future<void> _discardInFlight(PendingMutation<T> pending) async {
     _pendingMutations.remove(pending);
-    if (outbox != null) {
-      unawaited(_deleteFromOutbox(pending.id));
-    }
     pending.settle(MutationDiscarded<T>());
     _notifyChanged();
+    await _retireRecord(pending);
   }
 
   /// Settles [pending] as a deterministic server rejection (a `Rejected`
@@ -962,17 +1270,16 @@ class MutationQueue<T> {
   /// This is a *settled, understood* decision, distinct from
   /// [_removeAndFail] (exhausted budget / unresolvable error): no
   /// `onMutationRetryExhausted` fires.
-  void _rejectPending(PendingMutation<T> pending, Object? reason) {
+  Future<void> _rejectPending(
+      PendingMutation<T> pending, Object? reason) async {
     pending.status = PendingMutationStatus.failed;
     _notifyChanged();
 
     _pendingMutations.remove(pending);
-    if (outbox != null) {
-      unawaited(_deleteFromOutbox(pending.id));
-    }
     notifyObservers((o) => o.onMutationRejected(pending.key, reason));
     pending.settle(MutationRejected<T>(reason));
     _notifyChanged();
+    await _retireRecord(pending);
   }
 
   /// Resolves a [SyncacheConflictException] thrown by [pending]'s send.
@@ -998,26 +1305,28 @@ class MutationQueue<T> {
       // Nothing to consult — a 409 would only conflict again, so fail
       // terminally instead of retrying.
       notifyObservers((o) => o.onMutationError(pending.key, conflict, st));
-      _removeAndFail(pending, conflict, st);
+      await _removeAndFail(pending, conflict, st);
       return;
     }
 
+    final T resolvedValue;
     try {
-      final resolvedValue = await resolver.resolve(
+      resolvedValue = await resolver.resolve(
         optimisticValue: pending.optimisticValue,
         serverValue: conflict.serverValue,
         payload: pending.payload,
       );
-      await _settleConfirmed(
-        pending,
-        resolvedValue,
-        MutationResolved<T>(resolvedValue, wasConflict: true),
-        (key) => notifyObservers((o) => o.onMutationResolved(key)),
-      );
     } catch (e, resolverSt) {
       // A throwing resolver is terminal too: retrying would throw again.
       notifyObservers((o) => o.onMutationError(pending.key, e, resolverSt));
-      _removeAndFail(pending, e, resolverSt);
+      await _removeAndFail(pending, e, resolverSt);
+      return;
     }
+    await _settleConfirmed(
+      pending,
+      resolvedValue,
+      MutationResolved<T>(resolvedValue, wasConflict: true),
+      (key) => notifyObservers((o) => o.onMutationResolved(key)),
+    );
   }
 }

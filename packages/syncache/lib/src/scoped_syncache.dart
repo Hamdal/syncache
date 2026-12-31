@@ -239,7 +239,7 @@ class ScopedSyncache<T> {
 
   /// Pattern is auto-prefixed. See [Syncache.invalidatePattern] for full documentation.
   Future<void> invalidatePattern(String pattern) {
-    return _cache.invalidatePattern(_scopedKey(pattern));
+    return _cache.invalidateInScope(scope, pattern);
   }
 
   /// Clears all cached entries within this scope.

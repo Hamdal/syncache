@@ -286,7 +286,7 @@ void main() {
       await pumpUntil(() => outbox.records.isEmpty);
     });
 
-    test('retry exhaustion deletes the record', () async {
+    test('retry exhaustion keeps the record for a later flush', () async {
       await seed('k');
       (cache.network as FakeNetwork).online = true;
       final handle = await cache.mutate(
@@ -301,8 +301,9 @@ void main() {
       final outcome = await handle.outcome;
       expect(outcome, isA<MutationFailure<String>>());
       await Future<void>.delayed(Duration.zero);
-      expect(outbox.records, isEmpty,
-          reason: 'exhausted mutations must not be replayed');
+      expect(outbox.records, hasLength(1),
+          reason: 'an outage outlasting the budget must not lose the write');
+      expect(cache.pendingMutationCount, 1);
     });
 
     test('outbox save failure does not block the optimistic apply', () async {

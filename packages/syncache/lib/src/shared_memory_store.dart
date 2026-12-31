@@ -1,5 +1,6 @@
 import 'package:syncache/src/exceptions.dart';
 
+import 'glob.dart';
 import 'store.dart';
 import 'stored.dart';
 
@@ -134,7 +135,7 @@ class SharedMemoryStore<T> implements TaggableStore<T>, IterableStore<T> {
 
   @override
   Future<void> deleteByPattern(String pattern) async {
-    final regex = _patternToRegex(pattern);
+    final regex = globToRegExp(pattern);
     final keysToDelete = _cache.keys.where(regex.hasMatch).toList();
     for (final key in keysToDelete) {
       _cache.remove(key);
@@ -144,27 +145,8 @@ class SharedMemoryStore<T> implements TaggableStore<T>, IterableStore<T> {
 
   @override
   Future<List<String>> getKeysByPattern(String pattern) async {
-    final regex = _patternToRegex(pattern);
+    final regex = globToRegExp(pattern);
     return _cache.keys.where(regex.hasMatch).toList();
-  }
-
-  RegExp _patternToRegex(String pattern) {
-    final escaped = pattern
-        .replaceAll(r'\', r'\\')
-        .replaceAll('.', r'\.')
-        .replaceAll('+', r'\+')
-        .replaceAll('(', r'\(')
-        .replaceAll(')', r'\)')
-        .replaceAll('[', r'\[')
-        .replaceAll(']', r'\]')
-        .replaceAll('{', r'\{')
-        .replaceAll('}', r'\}')
-        .replaceAll('^', r'\^')
-        .replaceAll(r'$', r'\$')
-        .replaceAll('|', r'\|')
-        .replaceAll('*', '.*')
-        .replaceAll('?', '.');
-    return RegExp('^$escaped\$');
   }
 
   static void clearNamespace(String namespace) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'observer.dart';
+import 'silent_invalidation.dart';
 import 'syncache.dart';
 
 /// The result of fetching one page for a [PaginatedCache].
@@ -123,13 +124,15 @@ class PagedViewState<T> {
 ///   [PagedViewState.error] — the returned future never throws. Concurrent
 ///   calls coalesce into one fetch.
 /// - [refresh] re-fetches the **first page** and merges: fresh items win at
-///   the front, duplicates (by `==`) are removed from the retained tail.
+///   the front, duplicates (by `==`) are removed from the retained tail,
+///   and [loadMore] continues where that tail ends.
 /// - External invalidation of [key] (pattern, tag, or direct) **drops the
 ///   tail and re-fetches page 1** when `autoRefreshOnInvalidation` is true
 ///   (default). Eviction and `clear` reset the paging state but never
 ///   auto-refetch (capacity events cause no refill storms).
-/// - `maxItems` bounds the window by dropping from the **front**; the
-///   server cursor is unaffected.
+/// - `maxItems` bounds the window by dropping from the **front** while
+///   loading more. A refresh keeps its fresh first page and drops from the
+///   end instead.
 /// - The page cursor is in-memory. After a process restart the stored
 ///   window rehydrates, the cursor resets to [firstPageKey], and a
 ///   `loadMore` on a non-empty window **refresh-merges** instead of
@@ -187,6 +190,10 @@ class PaginatedCache<T> {
   Object? _cursor;
   List<T> _items = <T>[];
   bool _hasMore = true;
+
+  /// Whether the cursor was moved back while later items stayed in the
+  /// window. Pages fetched from there on skip items already shown.
+  bool _mayOverlap = false;
   bool _isLoading = false;
   bool _isLoadingMore = false;
   bool _isRefreshing = false;
@@ -308,8 +315,8 @@ class PaginatedCache<T> {
   /// rather than merged, because post-invalidation it is known-stale.
   Future<void> invalidate() {
     if (_disposed) return Future.value();
-    final inFlight = _inFlight;
-    if (inFlight != null) return inFlight;
+    // Never joins a running load: its result predates the invalidation and
+    // is dropped by the generation check.
     return _run(() async {
       await _initFuture;
       if (_disposed) return;
@@ -380,7 +387,11 @@ class PaginatedCache<T> {
     try {
       final page = await _fetchPage(cursor);
       if (_disposed || generation != _generation) return;
-      _items = _trim(List<T>.of(_items)..addAll(page.items));
+      _items = _trim([
+        ..._items,
+        for (final item in page.items)
+          if (!_mayOverlap || !_items.contains(item)) item,
+      ]);
       _cursor = page.nextPageKey;
       _hasMore = page.nextPageKey != null;
       _error = null;
@@ -409,9 +420,20 @@ class PaginatedCache<T> {
       // One-sided dedupe: the fresh page wins; equal items are dropped
       // from the retained tail, whose order is preserved.
       final tail = _items.where((item) => !fresh.contains(item)).toList();
-      _items = _trim([...fresh, ...tail]);
-      _cursor = page.nextPageKey;
-      _hasMore = page.nextPageKey != null;
+      final merged = [...fresh, ...tail];
+      final cap = maxItems;
+      final overflows = cap != null && merged.length > cap;
+      // The refreshed page is what the user asked for, so an overflowing
+      // window gives up its end here, not its front.
+      _items = overflows ? merged.sublist(0, cap) : merged;
+      // Keep paging from where the retained tail ends. When there is no
+      // tail, or its end was cut, continue right after the first page.
+      if (tail.isEmpty || overflows || !_hasMore || _cursor == firstPageKey) {
+        _cursor = page.nextPageKey;
+        _hasMore = page.nextPageKey != null;
+        // The next pages may already be part of the retained tail.
+        _mayOverlap = tail.isNotEmpty;
+      }
       _error = null;
       await _writeWindow(_items);
     } catch (e) {
@@ -433,6 +455,7 @@ class PaginatedCache<T> {
       final page = await _fetchPage(firstPageKey);
       if (_disposed || generation != _generation) return;
       _items = _trim(List<T>.of(page.items));
+      _mayOverlap = false;
       _cursor = page.nextPageKey;
       _hasMore = page.nextPageKey != null;
       _error = null;
@@ -495,9 +518,11 @@ class PaginatedCache<T> {
   /// and (by default) re-fetch the first page.
   void _onExternalInvalidation() {
     if (_disposed) return;
-    _autoRefreshPending = _autoRefreshOnInvalidation;
+    final refresh =
+        _autoRefreshOnInvalidation && silentInvalidation[_cache] != true;
+    _autoRefreshPending = refresh;
     _resetPagingState();
-    if (_autoRefreshOnInvalidation) {
+    if (refresh) {
       unawaited(_run(_fetchFirstPageAndWrite));
     }
   }

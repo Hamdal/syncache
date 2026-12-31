@@ -497,9 +497,8 @@ void main() {
             'stale data');
     expect(backend.sendLog, hasLength(4),
         reason: '1 stale + 3 survivor attempts, then the budget stops');
-    expect(await outbox.loadAll(), isEmpty,
-        reason: 'a terminally failed mutation leaves no durable record — '
-            'the failure surfaces through the outcome, not a silent loss');
+    expect((await outbox.loadAll()).map((r) => r.id), ['mut_2'],
+        reason: 'the newest edit stays durable after the budget ran out');
   });
 
   test(

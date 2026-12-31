@@ -69,6 +69,8 @@ extension SyncacheListExtension<T> on Syncache<List<T>> {
     required Future<void> Function() send,
     List<String>? invalidates,
     List<String>? invalidateTags,
+    Map<String, Object?>? payload,
+    Object? optimisticSnapshot,
   }) async {
     await mutate(
       key: key,
@@ -81,6 +83,8 @@ extension SyncacheListExtension<T> on Syncache<List<T>> {
       ),
       invalidates: invalidates,
       invalidateTags: invalidateTags,
+      payload: payload,
+      optimisticSnapshot: optimisticSnapshot,
     );
   }
 
@@ -137,6 +141,8 @@ extension SyncacheListExtension<T> on Syncache<List<T>> {
     required Id Function(T item) idSelector,
     List<String>? invalidates,
     List<String>? invalidateTags,
+    Map<String, Object?>? payload,
+    Object? optimisticSnapshot,
   }) async {
     // Capture the pre-apply list so operations without an explicit item
     // (updateWhere, removeWhere) can locate the affected items, even when the
@@ -223,6 +229,8 @@ extension SyncacheListExtension<T> on Syncache<List<T>> {
       ),
       invalidates: invalidates,
       invalidateTags: invalidateTags,
+      payload: payload,
+      optimisticSnapshot: optimisticSnapshot,
     );
   }
 }

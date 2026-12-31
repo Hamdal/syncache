@@ -1,3 +1,4 @@
+import 'glob.dart';
 import 'store.dart';
 import 'stored.dart';
 
@@ -172,7 +173,7 @@ class MemoryStore<T>
 
   @override
   Future<void> deleteByPattern(String pattern) async {
-    final regex = _patternToRegex(pattern);
+    final regex = globToRegExp(pattern);
     final keysToDelete = _cache.keys.where(regex.hasMatch).toList();
     for (final key in keysToDelete) {
       _cache.remove(key);
@@ -182,7 +183,7 @@ class MemoryStore<T>
 
   @override
   Future<List<String>> getKeysByPattern(String pattern) async {
-    final regex = _patternToRegex(pattern);
+    final regex = globToRegExp(pattern);
     return _cache.keys.where(regex.hasMatch).toList();
   }
 
@@ -200,25 +201,5 @@ class MemoryStore<T>
       _tags.remove(lruKey);
       onEvict?.call(lruKey);
     }
-  }
-
-  /// Converts a glob pattern to a RegExp.
-  RegExp _patternToRegex(String pattern) {
-    final escaped = pattern
-        .replaceAll(r'\', r'\\')
-        .replaceAll('.', r'\.')
-        .replaceAll('+', r'\+')
-        .replaceAll('(', r'\(')
-        .replaceAll(')', r'\)')
-        .replaceAll('[', r'\[')
-        .replaceAll(']', r'\]')
-        .replaceAll('{', r'\{')
-        .replaceAll('}', r'\}')
-        .replaceAll('^', r'\^')
-        .replaceAll(r'$', r'\$')
-        .replaceAll('|', r'\|')
-        .replaceAll('*', '.*')
-        .replaceAll('?', '.');
-    return RegExp('^$escaped\$');
   }
 }

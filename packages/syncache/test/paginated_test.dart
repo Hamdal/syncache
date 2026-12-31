@@ -226,9 +226,9 @@ void main() {
       expect(paginated.state.hasMore, isTrue,
           reason: 'hasMore re-opens per the fresh page');
 
-      // Appends still do not dedupe.
+      // Page 2 is already part of the retained tail.
       await paginated.loadMore();
-      expect(paginated.state.items, ['c', 'x', 'a', 'b', 'd', 'e', 'd', 'e']);
+      expect(paginated.state.items, ['c', 'x', 'a', 'b', 'd', 'e']);
     });
 
     test('optimistic list mutations are visible in state and store', () async {

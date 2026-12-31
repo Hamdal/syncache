@@ -6,6 +6,8 @@ import 'cancellation.dart';
 import 'conflict_resolver.dart';
 import 'fetch_engine.dart';
 import 'fetcher.dart';
+import 'glob.dart';
+import 'key_lock.dart';
 import 'metadata.dart';
 import 'mutation.dart';
 import 'mutation_handle.dart';
@@ -19,6 +21,7 @@ import 'policy.dart';
 import 'prefetch.dart';
 import 'retry.dart';
 import 'scoped_syncache.dart';
+import 'silent_invalidation.dart';
 import 'stats_collector.dart';
 import 'store.dart';
 import 'stored.dart';
@@ -119,6 +122,14 @@ class Syncache<T> {
   /// back.
   final T Function(Object? snapshot)? decodeOptimisticSnapshot;
 
+  /// Encodes an optimistic value into the JSON-safe snapshot persisted with
+  /// its outbox record — the counterpart of [decodeOptimisticSnapshot].
+  ///
+  /// When set, every mutation that does not pass its own
+  /// `optimisticSnapshot:` gets one taken from the exact value `apply`
+  /// produced, so there is no snapshot to compute (or get wrong) per call.
+  final Object? Function(T value)? encodeOptimisticSnapshot;
+
   /// How often a periodic expired-entry sweep runs, or `null` (the default)
   /// for manual-only cleanup via [cleanup].
   ///
@@ -149,6 +160,10 @@ class Syncache<T> {
 
   late final FetchEngine<T> _fetchEngine;
   late final MutationQueue<T> _mutationQueue;
+
+  /// Serializes read-modify-write sections per key across fetches, local
+  /// writes, mutations, and sweeps.
+  final KeyLock _lock = KeyLock();
 
   /// Observers attached after construction via [addObserver], dispatched
   /// through the same path as the constructor-provided [observers]. Kept
@@ -248,6 +263,7 @@ class Syncache<T> {
     MutationRetryConfig? mutationRetry,
     MutationOutbox? outbox,
     this.decodeOptimisticSnapshot,
+    this.encodeOptimisticSnapshot,
     this.cleanupInterval,
     this.opportunisticCleanupEvery,
     this.conflictResolver,
@@ -260,6 +276,8 @@ class Syncache<T> {
       store: store,
       writeToStore: _writeToStore,
       notifyObservers: _notifyObservers,
+      lock: _lock,
+      rebase: (key, value) => _mutationQueue.rebase(key, value),
     );
     _mutationQueue = MutationQueue<T>(
       store: store,
@@ -268,6 +286,8 @@ class Syncache<T> {
       notifyObservers: _notifyObservers,
       notifyWatchers: (key) => _notify(key, isFromCache: false),
       performInvalidations: _performMutationInvalidations,
+      lock: _lock,
+      markWritten: _fetchEngine.markWritten,
       outbox: outbox,
       decodeOptimisticSnapshot: decodeOptimisticSnapshot,
       conflictResolver: conflictResolver,
@@ -544,16 +564,18 @@ class Syncache<T> {
   }) async {
     _checkNotDisposed();
 
-    final existingEntry = await store.read(key);
-    final newMeta = Metadata(
-      version: (existingEntry?.meta.version ?? 0) + 1,
-      storedAt: DateTime.now(),
-      ttl: ttl ?? existingEntry?.meta.ttl,
-      etag: existingEntry?.meta.etag,
-      lastModified: existingEntry?.meta.lastModified,
-    );
-
-    await store.write(key, Stored(value: value, meta: newMeta));
+    await _lock.run(key, () async {
+      final existingEntry = await store.read(key);
+      // No etag/lastModified: they describe the server's body, not this
+      // value. Keeping them would let a 304 confirm a local-only value.
+      final newMeta = Metadata(
+        version: (existingEntry?.meta.version ?? 0) + 1,
+        storedAt: DateTime.now(),
+        ttl: ttl ?? existingEntry?.meta.ttl,
+      );
+      _fetchEngine.markWritten(key);
+      await store.write(key, Stored(value: value, meta: newMeta));
+    });
     _notifyObservers((o) => o.onStore(key));
     _recordWrite();
     await _notify(key, isFromCache: false);
@@ -1011,7 +1033,8 @@ class Syncache<T> {
   ///   key: 'user:123',
   ///   mutation: Mutation<User>(
   ///     apply: (user) => user.copyWith(name: 'New Name'),
-  ///     send: (ctx) => MutationVerdict.applied(api.updateUser(ctx.value)),
+  ///     send: (ctx) async =>
+  ///         MutationVerdict.applied(await api.updateUser(ctx.value)),
   ///   ),
   /// );
   ///
@@ -1051,15 +1074,17 @@ class Syncache<T> {
   /// configured on the cache, replay sends the exact pre-death value.
   /// Without a snapshot, replay falls back to re-deriving
   /// `apply(currentCached)` — which double-applies base-dependent mutations
-  /// (increments, appends) when the cache retained the optimistic state, so
-  /// prefer passing a snapshot (e.g. `optimisticSnapshot: user.toJson()`).
+  /// (increments, appends) when the cache retained the optimistic state.
+  /// Prefer configuring [encodeOptimisticSnapshot] on the cache, which takes
+  /// the snapshot for you. When passing one by hand, make sure it is the
+  /// value *after* the change, not the one you started from.
   ///
   /// ```dart
   /// final handle = await cache.mutate(
   ///   key: 'user:123',
   ///   mutation: Mutation<User>(...),
   ///   payload: {'op': 'updateName', 'userId': 123, 'name': 'X'},
-  ///   optimisticSnapshot: user.toJson(),
+  ///   optimisticSnapshot: user.copyWith(name: 'X').toJson(),
   /// );
   /// final outcome = await handle.outcome;
   /// ```
@@ -1104,43 +1129,53 @@ class Syncache<T> {
         'versa) cannot express the coalescing rules. Pass both, or neither.',
       );
     }
-    final cached = await store.read(key);
-    if (cached == null) {
-      throw CacheMissException(key);
-    }
+    late final PendingMutation<T> pending;
+    late final Future<void> persisted;
+    // Reading, applying, and enqueueing is one step per key: otherwise a
+    // concurrent mutation or server confirmation could be built upon a value
+    // that is already outdated.
+    await _lock.run(key, () async {
+      final cached = await store.read(key);
+      if (cached == null) {
+        throw CacheMissException(key);
+      }
 
-    _notifyObservers((o) => o.onMutationStart(key));
+      _notifyObservers((o) => o.onMutationStart(key));
 
-    final optimisticValue = mutation.apply(cached.value);
-    final newMeta = Metadata(
-      version: cached.meta.version + 1,
-      storedAt: DateTime.now(),
-      ttl: cached.meta.ttl,
-      etag: cached.meta.etag,
-      lastModified: cached.meta.lastModified,
-    );
+      final optimisticValue = mutation.apply(cached.value);
+      final encode = encodeOptimisticSnapshot;
+      final snapshot = optimisticSnapshot ??
+          (outbox != null && encode != null ? encode(optimisticValue) : null);
+      // Like set(): a local value carries no server validators.
+      final newMeta = Metadata(
+        version: cached.meta.version + 1,
+        storedAt: DateTime.now(),
+        ttl: cached.meta.ttl,
+      );
 
-    await store.write(key, Stored(value: optimisticValue, meta: newMeta));
-    _notifyObservers((o) => o.onStore(key));
+      _fetchEngine.markWritten(key);
+      await store.write(key, Stored(value: optimisticValue, meta: newMeta));
+      _notifyObservers((o) => o.onStore(key));
+
+      pending = PendingMutation(
+        key: key,
+        mutation: mutation,
+        optimisticValue: optimisticValue,
+        invalidates: invalidates,
+        invalidateTags: invalidateTags,
+        payload: payload,
+        optimisticSnapshot: snapshot,
+        conflictResolver: conflictResolver,
+        operationId: operationId,
+        entityKey: entityKey,
+        mutationKind: mutationKind,
+      );
+      persisted = _mutationQueue.add(pending);
+    });
     _recordWrite();
     unawaited(_notify(key, isFromCache: false));
-
     unawaited(_notifyDependents(key));
-
-    final pending = PendingMutation(
-      key: key,
-      mutation: mutation,
-      optimisticValue: optimisticValue,
-      invalidates: invalidates,
-      invalidateTags: invalidateTags,
-      payload: payload,
-      optimisticSnapshot: optimisticSnapshot,
-      conflictResolver: conflictResolver,
-      operationId: operationId,
-      entityKey: entityKey,
-      mutationKind: mutationKind,
-    );
-    await _mutationQueue.add(pending);
+    await persisted;
     return pending.handle;
   }
 
@@ -1184,8 +1219,9 @@ class Syncache<T> {
   /// snapshot fall back to re-deriving `apply(currentCached)`; see
   /// [mutate] for why snapshots matter and how to provide them.
   ///
-  /// Records whose resolver throws (or whose cache entry has disappeared)
-  /// are reported to observers via `SyncacheObserver.onOutboxReplayFailed`
+  /// Records whose resolver throws (or that have no snapshot and whose cache
+  /// entry has disappeared) are reported to observers via
+  /// `SyncacheObserver.onOutboxReplayFailed`
   /// and left in the outbox — never dropped silently.
   ///
   /// If the network is online, the recovered mutations are flushed
@@ -1228,7 +1264,7 @@ class Syncache<T> {
   ///
   /// ```dart
   /// await cache.clearScopeMutations(oldAccount); // queue + outbox records
-  /// await cache.clearScope(oldAccount);          // cached entries
+  /// await cache.clearScope(oldAccount, refetchWatchers: false); // entries
   /// ```
   ///
   /// The returned future resolves after the outbox deletes have landed, so
@@ -1244,6 +1280,14 @@ class Syncache<T> {
     _checkNotDisposed();
     return _mutationQueue.clearScopeMutations(scope);
   }
+
+  /// Whether queued mutations are being sent (or are waiting out a retry
+  /// delay) right now.
+  ///
+  /// False with mutations still pending means none of them will be attempted
+  /// until the next flush: the device is offline, or their retries are used
+  /// up for now (see [MutationRetryConfig.keepWhenExhausted]).
+  bool get isFlushingMutations => _mutationQueue.isProcessing;
 
   /// Returns the number of pending mutations.
   int get pendingMutationCount {
@@ -1367,11 +1411,15 @@ class Syncache<T> {
       final swept = <String>[];
       for (final key in keys) {
         try {
-          final entry = await store.read(key);
-          if (entry != null && entry.meta.isExpired) {
+          await _lock.run(key, () async {
+            final entry = await store.read(key);
+            if (entry == null || !entry.meta.isExpired) return;
+            // A queued write may still need the entry: recovery without a
+            // snapshot derives its value from it.
+            if (_mutationQueue.hasPendingFor(key)) return;
             await store.delete(key);
             swept.add(key);
-          }
+          });
         } catch (_) {
           // Unreadable/corrupted entry: skip it. Store-level corruption
           // handling (e.g. HiveStore.read) may already have removed it.
@@ -1550,6 +1598,7 @@ class Syncache<T> {
   /// ```
   Future<void> invalidate(String key) async {
     _checkNotDisposed();
+    _fetchEngine.markRemoved((k, _) => k == key);
     await store.delete(key);
     _notifyObservers((o) => o.onInvalidate(key));
     await _refetchWatchers([key]);
@@ -1581,6 +1630,7 @@ class Syncache<T> {
 
     final taggableStore = store as TaggableStore<T>;
     final keys = await taggableStore.getKeysByTag(tag);
+    _fetchEngine.markRemoved((_, tags) => tags.contains(tag));
     await taggableStore.deleteByTag(tag);
 
     for (final key in keys) {
@@ -1596,9 +1646,15 @@ class Syncache<T> {
   /// open and are refetched (see [invalidate]).
   Future<void> invalidateTags(List<String> tags,
       {bool matchAll = false}) async {
+    await _refetchWatchers(await _removeByTags(tags, matchAll: matchAll));
+  }
+
+  /// Deletes the entries with [tags] and returns their keys.
+  Future<Set<String>> _removeByTags(List<String> tags,
+      {bool matchAll = false}) async {
     _checkNotDisposed();
-    if (store is! TaggableStore<T>) return;
-    if (tags.isEmpty) return;
+    if (store is! TaggableStore<T>) return const {};
+    if (tags.isEmpty) return const {};
 
     final taggableStore = store as TaggableStore<T>;
 
@@ -1616,12 +1672,15 @@ class Syncache<T> {
       }
     }
 
+    _fetchEngine.markRemoved((_, fetchTags) => matchAll
+        ? tags.every(fetchTags.contains)
+        : tags.any(fetchTags.contains));
     await taggableStore.deleteByTags(tags, matchAll: matchAll);
 
     for (final key in keysToNotify) {
       _notifyObservers((o) => o.onInvalidate(key));
     }
-    await _refetchWatchers(keysToNotify);
+    return keysToNotify;
   }
 
   /// Invalidates all cache entries whose keys match the given glob [pattern].
@@ -1645,27 +1704,56 @@ class Syncache<T> {
   /// await cache.invalidatePattern('events:2024-03-*');
   /// ```
   Future<void> invalidatePattern(String pattern) {
-    return _invalidatePattern(pattern, refetchWatchers: true);
+    return _invalidatePattern(pattern);
   }
 
-  /// Shared pattern-invalidation implementation. [refetchWatchers] is false
-  /// for scope clears that opt out of refetching (see [clearScope]).
-  Future<void> _invalidatePattern(
-    String pattern, {
-    required bool refetchWatchers,
-  }) async {
+  Future<void> _invalidatePattern(String pattern, {String? scope}) async {
     _checkNotDisposed();
-    if (store is! TaggableStore<T>) return;
+    await _refetchWatchers(await _removeByPattern(pattern, scope: scope));
+  }
 
+  /// Deletes the entries matching [pattern] and returns their keys.
+  ///
+  /// With a [scope], [pattern] must start with it. The scope part then
+  /// matches literally even when it contains glob characters, so one scope
+  /// can never reach into another.
+  Future<List<String>> _removeByPattern(
+    String pattern, {
+    String? scope,
+    bool silent = false,
+  }) async {
+    if (store is! TaggableStore<T>) return const [];
     final taggableStore = store as TaggableStore<T>;
-    final keys = await taggableStore.getKeysByPattern(pattern);
-    await taggableStore.deleteByPattern(pattern);
+    final prefix = scope == null ? '' : '$scope:';
+    final regex = globToRegExp(pattern);
 
-    for (final key in keys) {
-      _notifyObservers((o) => o.onInvalidate(key));
+    _fetchEngine.markRemoved(
+      (key, _) => key.startsWith(prefix) && regex.hasMatch(key),
+    );
+    final matches = await taggableStore.getKeysByPattern(pattern);
+    final keys = [
+      for (final key in matches)
+        if (key.startsWith(prefix)) key,
+    ];
+    if (keys.length == matches.length) {
+      await taggableStore.deleteByPattern(pattern);
+    } else {
+      for (final key in keys) {
+        await store.delete(key);
+      }
     }
-    if (refetchWatchers) {
-      await _refetchWatchers(keys);
+    _announceInvalidated(keys, silent: silent);
+    return keys;
+  }
+
+  void _announceInvalidated(Iterable<String> keys, {bool silent = false}) {
+    if (silent) silentInvalidation[this] = true;
+    try {
+      for (final key in keys) {
+        _notifyObservers((o) => o.onInvalidate(key));
+      }
+    } finally {
+      silentInvalidation[this] = null;
     }
   }
 
@@ -1686,6 +1774,7 @@ class Syncache<T> {
   /// ```
   Future<void> clear({bool refetchWatchers = true}) async {
     _checkNotDisposed();
+    _fetchEngine.markRemoved((_, __) => true);
     await store.clear();
     _notifyObservers((o) => o.onClear());
     if (!refetchWatchers) return;
@@ -1728,9 +1817,40 @@ class Syncache<T> {
   /// their streams stay open — the same semantics as [clear]. Pass
   /// `refetchWatchers: false` to wipe silently without refetching.
   ///
-  /// Requires [TaggableStore] for pattern matching.
-  Future<void> clearScope(String scope, {bool refetchWatchers = true}) {
-    return _invalidatePattern('$scope:*', refetchWatchers: refetchWatchers);
+  /// Fetches for the scope that are still running do not store their result.
+  /// On sign-out, pass `refetchWatchers: false` so nothing is fetched on
+  /// behalf of the old account again.
+  ///
+  /// Works with any [TaggableStore] or [IterableStore]; throws
+  /// [UnsupportedError] for stores that can do neither, because silently
+  /// keeping the scope's data would defeat the purpose.
+  Future<void> clearScope(String scope, {bool refetchWatchers = true}) async {
+    _checkNotDisposed();
+    final List<String> keys;
+    if (store is TaggableStore<T>) {
+      keys = await _removeByPattern(
+        '$scope:*',
+        scope: scope,
+        silent: !refetchWatchers,
+      );
+    } else if (store is IterableStore<T>) {
+      final prefix = '$scope:';
+      _fetchEngine.markRemoved((key, _) => key.startsWith(prefix));
+      keys = [
+        for (final key in await (store as IterableStore<T>).keys())
+          if (key.startsWith(prefix)) key,
+      ];
+      for (final key in keys) {
+        await store.delete(key);
+      }
+      _announceInvalidated(keys, silent: !refetchWatchers);
+    } else {
+      throw UnsupportedError(
+        'clearScope needs a TaggableStore or IterableStore; '
+        '${store.runtimeType} can neither match nor enumerate keys.',
+      );
+    }
+    if (refetchWatchers) await _refetchWatchers(keys);
   }
 
   /// Invalidates entries within a scope matching a pattern.
@@ -1739,7 +1859,7 @@ class Syncache<T> {
   /// Requires [TaggableStore] for pattern matching.
   Future<void> invalidateInScope(String scope, String pattern) async {
     _checkNotDisposed();
-    await invalidatePattern('$scope:$pattern');
+    await _invalidatePattern('$scope:$pattern', scope: scope);
   }
 
   // ============================================================
@@ -2100,19 +2220,20 @@ class Syncache<T> {
   }
 
   /// Performs invalidations specified by a mutation after successful sync.
+  ///
+  /// Completes once the entries are deleted. Watchers refetch in the
+  /// background: the mutation queue must not wait for the network here.
   Future<void> _performMutationInvalidations(
       List<String>? patterns, List<String>? tags) async {
-    // Invalidate by patterns
-    if (patterns != null && patterns.isNotEmpty) {
-      for (final pattern in patterns) {
-        await invalidatePattern(pattern);
-      }
+    if (_isDisposed) return;
+    final keys = <String>{};
+    for (final pattern in patterns ?? const <String>[]) {
+      keys.addAll(await _removeByPattern(pattern));
     }
-
-    // Invalidate by tags
     if (tags != null && tags.isNotEmpty) {
-      await invalidateTags(tags);
+      keys.addAll(await _removeByTags(tags));
     }
+    unawaited(_refetchWatchers(keys));
   }
 
   /// Notifies watchers that a key's value has changed.
