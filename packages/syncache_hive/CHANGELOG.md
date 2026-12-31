@@ -1,9 +1,13 @@
-## Unreleased
+## 0.7.2
 
 ### Added
 
 - Outbox records keep the invalidations of a write. Records written by older
   versions stay readable.
+
+### Changed
+
+- `syncache` dependency constraint bumped to `^0.7.2`.
 
 ## 0.7.1
 

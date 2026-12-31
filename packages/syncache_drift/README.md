@@ -25,8 +25,8 @@ Add `syncache_drift` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  syncache: ^0.7.1
-  syncache_drift: ^0.7.1
+  syncache: ^0.7.2
+  syncache_drift: ^0.7.2
 ```
 
 For Flutter apps, also add the SQLite binaries:

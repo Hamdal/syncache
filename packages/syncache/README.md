@@ -8,7 +8,7 @@ Syncache provides a unified API for caching data with multiple strategies, react
 
 ```yaml
 dependencies:
-  syncache: ^0.7.1
+  syncache: ^0.7.2
 ```
 
 ## Quick Start

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.2
 
 ### Added
 
@@ -12,6 +12,10 @@
 - An app and a background isolate can open the same file at the same moment,
   also when it is new or needs an upgrade. One of them could fail with "already
   exists", "duplicate column name", or "database is locked".
+
+### Changed
+
+- `syncache` dependency constraint bumped to `^0.7.2`.
 
 ## 0.7.1
 

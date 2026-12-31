@@ -21,8 +21,8 @@ Add `syncache_hive` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  syncache: ^0.7.1
-  syncache_hive: ^0.7.1
+  syncache: ^0.7.2
+  syncache_hive: ^0.7.2
   hive_ce: ^2.20.2
 ```
 
