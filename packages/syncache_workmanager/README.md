@@ -18,8 +18,9 @@ workmanager task due (app may be dead)
                  ├─ recoverPendingMutations(resolveRecord)
                  ├─ processPendingMutations()
                  ├─ cleanup()        → maintenance task only
-                 └─ dispose()        → outbox records for unsent work
-                                       are deliberately kept
+                 ├─ dispose()        → outbox records for unsent work
+                 │                     are deliberately kept
+                 └─ closeStorage()   → optional: close what you opened
 ```
 
 The flush engine is plain Dart with injected dependencies; the workmanager-specific shell is just task-name constants and a routing function.
@@ -28,13 +29,15 @@ The flush engine is plain Dart with injected dependencies; the workmanager-speci
 
 ```yaml
 dependencies:
-  syncache: ^0.7.0
-  syncache_workmanager: ^0.1.1
-  syncache_hive: ^0.7.0 # or syncache_drift — a durable outbox is required
+  syncache: ^0.7.1
+  syncache_workmanager: ^0.1.2
+  syncache_hive: ^0.7.1 # or syncache_drift — a durable outbox is required
   workmanager: ^0.10.0
 ```
 
-A **durable outbox is mandatory** for this package to be useful: `MemoryMutationOutbox` lives in one isolate's memory, so background tasks would always find an empty outbox. Use `HiveMutationOutbox` or `DriftMutationOutbox` (the same one the foreground app writes to).
+A **durable outbox is mandatory** for this package to be useful: `MemoryMutationOutbox` lives in one isolate's memory, so background tasks would always find an empty outbox. Use `IsolatedHiveMutationOutbox` or `DriftMutationOutbox` (the same one the foreground app writes to).
+
+The app and the task can run **at the same time**, so the storage must be safe to use from two isolates. A Drift database opened with `SyncacheDriftDatabase.openFile` is. A plain Hive box is **not**: use `IsolatedHiveStore` and `IsolatedHiveMutationOutbox`, in the app as well as in the task.
 
 ## Quick start
 
@@ -74,16 +77,19 @@ class Api {
 /// foreground app uses. Runs inside the background isolate — nothing
 /// from the UI isolate survives the trip.
 Future<Syncache<User>> buildUserCache() async {
-  await Hive.initFlutter();
-  final store = await HiveStore.open<User>(
+  // Isolated boxes: the app may be running while this task does.
+  await IsolatedHive.initFlutter();
+  final store = await IsolatedHiveStore.open<User>(
     boxName: 'users',
     fromJson: User.fromJson,
     toJson: (user) => user.toJson(),
   );
-  final outbox = await HiveMutationOutbox.open(boxName: 'syncache_outbox');
+  final outbox =
+      await IsolatedHiveMutationOutbox.open(boxName: 'syncache_outbox');
   return Syncache<User>(
     store: store,
     outbox: outbox,
+    encodeOptimisticSnapshot: (user) => user.toJson(),
     // Recovery replays the exact pre-death optimistic value. Hive
     // round-trips JSON maps as Map<dynamic, dynamic>, so adapt before
     // casting — a direct `as Map<String, dynamic>` throws and every
@@ -117,6 +123,11 @@ SyncacheBackgroundFlusher buildFlusher() => SyncacheBackgroundFlusher(
         SyncacheBackgroundCacheRegistration<User>(
           createCache: buildUserCache,
           resolveRecord: resolveUserRecord,
+          // Flushes pending writes to disk before the OS ends the task.
+          closeStorage: (cache) async {
+            await (cache.store as IsolatedHiveStore<User>).close();
+            await (cache.outbox! as IsolatedHiveMutationOutbox).close();
+          },
         ),
       ],
     );
@@ -150,10 +161,9 @@ await cache.mutate(
   key: 'user:123',
   mutation: Mutation<User>(
     apply: (user) => user.copyWith(name: 'New Name'),
-send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
+    send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
   ),
   payload: {'op': 'rename', 'userId': 123, 'name': 'New Name'},
-  optimisticSnapshot: user.toJson(),
 );
 ```
 
@@ -161,10 +171,10 @@ send: (ctx) async => MutationVerdict.applied(await api.updateUser(ctx.value)),
 
 Each flush pass, per registered cache:
 
-1. **Recover** — `recoverPendingMutations(resolveRecord)` re-enqueues every persisted record whose key exists in the store. Records that cannot be replayed (unknown op, missing cache entry) are reported via `SyncacheObserver.onOutboxReplayFailed` and **stay in the outbox** — never dropped silently.
+1. **Recover** — `recoverPendingMutations(resolveRecord)` re-enqueues every persisted record. Records that cannot be replayed (unknown op, or no snapshot and no cache entry to derive the value from) are reported via `SyncacheObserver.onOutboxReplayFailed` and **stay in the outbox** — never dropped silently.
 2. **Flush** — `processPendingMutations()` sends everything while online, honoring the cache's retry and conflict-resolver configuration (conflicts resolve exactly like foreground mutations).
 3. **Cleanup** (maintenance task only) — `cleanup()` sweeps expired entries.
-4. **Dispose** — the cache is disposed; unsent mutations keep their outbox records for the next run.
+4. **Dispose** — the cache is disposed; unsent mutations keep their outbox records for the next run, including those whose retries were used up in this one.
 
 The whole pass is bounded by a wall-clock [time budget](#time-budgets) (`SyncacheBackgroundFlusher.defaultFlushTimeBudget`, 20s) and reports `SyncacheFlushReport`:
 
@@ -194,7 +204,7 @@ final cache = Syncache<User>(
 ```
 
 For the same reason, attach an observer (or pass `onError` to
-`HiveMutationOutbox.open`) on background caches — a background isolate has
+your outbox's constructor) on background caches — a background isolate has
 no other window into replay failures:
 
 ```dart
@@ -233,7 +243,7 @@ session's recovery, and keep the flusher from running in between:
 ```dart
 // Sign-out teardown, in this order:
 await cache.clearScopeMutations('account:A'); // pending queue + outbox records
-await cache.clearScope('account:A');          // cached entries
+await cache.clearScope('account:A', refetchWatchers: false); // entries
 // … disable/reschedule background tasks here if your dispatcher can …
 // Only then construct the new session and call recoverPendingMutations.
 ```
@@ -298,7 +308,7 @@ Two options, pick one. (workmanager_apple itself needs iOS 14; current Flutter 3
 
 With the default `syncachePeriodicFlushUniqueName`, the entry above is complete — the plugin registers the launch handler automatically at schedule time and on the next app launch. If you customize the unique name, keep Info.plist, the registration call, and (for pre-registration with a custom native frequency) `WorkmanagerPlugin.registerPeriodicTask(withIdentifier:frequency:)` in AppDelegate.swift in sync.
 
-Background tasks run in a separate Flutter engine; for **other plugins** (Firebase, path_provider, …) to work inside `callbackDispatcher`, wire the plugin registrant callback in AppDelegate.swift per workmanager's iOS docs. `syncache_hive`/`syncache_drift` stores opened inside the task use plugins too — with `hive_ce_flutter`'s `Hive.initFlutter()` this wiring is what makes it work in the background engine.
+Background tasks run in a separate Flutter engine; for **other plugins** (Firebase, path_provider, …) to work inside `callbackDispatcher`, wire the plugin registrant callback in AppDelegate.swift per workmanager's iOS docs. `syncache_hive`/`syncache_drift` stores opened inside the task use plugins too — with `hive_ce_flutter`'s `IsolatedHive.initFlutter()` this wiring is what makes it work in the background engine.
 
 ## Debugging
 

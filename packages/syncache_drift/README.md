@@ -25,8 +25,8 @@ Add `syncache_drift` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  syncache: ^0.7.0
-  syncache_drift: ^0.7.0
+  syncache: ^0.7.1
+  syncache_drift: ^0.7.1
 ```
 
 For Flutter apps, also add the SQLite binaries:
@@ -104,6 +104,16 @@ final store = await DriftStore.open<User>(
   toJson: (user) => user.toJson(),
 );
 ```
+
+### Several isolates
+
+A background isolate can open the same file with
+`SyncacheDriftDatabase.openFile` while the app is running. The database uses a
+write-ahead log and concurrent writers wait for each other. SQLite keeps `-wal`
+and `-shm` files next to the database, so close it before copying the file.
+
+If you pass your own executor to `SyncacheDriftDatabase(...)`, set
+`PRAGMA journal_mode = WAL` and `PRAGMA busy_timeout` on it yourself.
 
 ### Table schema
 

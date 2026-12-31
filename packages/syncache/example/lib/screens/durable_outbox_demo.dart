@@ -67,7 +67,7 @@ class _DurableOutboxDemoScreenState extends State<DurableOutboxDemoScreen> {
       network: _network,
       outbox: _outbox,
       decodeOptimisticSnapshot: (snapshot) =>
-          User.fromJson(snapshot as Map<String, dynamic>),
+          User.fromJson(Map<String, dynamic>.from(snapshot! as Map)),
       observers: [
         _DemoObserver(
           onOutboxError: (e) => _appendLog('Outbox error: $e'),

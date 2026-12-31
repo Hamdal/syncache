@@ -21,8 +21,8 @@ Add `syncache_hive` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  syncache: ^0.7.0
-  syncache_hive: ^0.7.0
+  syncache: ^0.7.1
+  syncache_hive: ^0.7.1
   hive_ce: ^2.20.2
 ```
 
@@ -153,6 +153,40 @@ await cache.get(
 await cache.invalidateTag('calendar');
 ```
 
+### Sharing boxes with background isolates
+
+A plain Hive box must only be open in **one isolate**. If a background task
+opens the same box while the app is running, both keep their own copy of the
+contents, overwrite each other's changes, and can bring back deleted records.
+
+When a background isolate needs the data — for example with
+`syncache_workmanager` — use the isolated variants in **every** isolate. They
+go through `IsolatedHive`, which gives all isolates one shared box:
+
+```dart
+import 'package:hive_ce_flutter/hive_ce_flutter.dart';
+import 'package:syncache/syncache.dart';
+import 'package:syncache_hive/syncache_hive.dart';
+
+Future<Syncache<String>> buildCache() async {
+  await IsolatedHive.initFlutter();
+  return Syncache<String>(
+    store: await IsolatedHiveStore.open<String>(
+      boxName: 'notes',
+      fromJson: (json) => json['text'] as String,
+      toJson: (text) => {'text': text},
+    ),
+    outbox: await IsolatedHiveMutationOutbox.open(boxName: 'notes_outbox'),
+  );
+}
+```
+
+Existing boxes keep working: the files are compatible. Just never open one box
+with a plain and an isolated variant at the same time. `close()` on the
+isolated variants flushes and detaches, but leaves the shared box open for the
+other isolates. Each call crosses an isolate boundary and tag lookups scan the
+box, so prefer `HiveStore` when only one isolate needs the data.
+
 ### Closing the Store
 
 Remember to close the store when you're done:
@@ -196,7 +230,7 @@ class HiveStore<T> implements TaggableStore<T> {
 ## Limitations
 
 - **Key length**: Hive limits keys to a maximum of 255 characters. Attempting to use longer keys will throw a `HiveError`.
-- **Tag replacement**: Unlike `MemoryStore`, calling `write()` on a key that already has tags will remove those tags. Use `writeWithTags()` to explicitly set tags.
+- **One isolate per box**: `HiveStore` and `HiveMutationOutbox` use a plain Hive box. Use the isolated variants when a background isolate needs the same data (see [Sharing boxes with background isolates](#sharing-boxes-with-background-isolates)).
 
 ## Serialization
 
