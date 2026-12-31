@@ -74,6 +74,9 @@ class FlutterNetwork implements ReactiveNetwork {
   /// Used to prevent duplicate emissions and fix race conditions.
   bool? _lastEmittedValue;
 
+  /// Whether connectivity dropped since the last emission.
+  bool _wasOffline = false;
+
   /// Creates a [FlutterNetwork] instance.
   ///
   /// Optionally provide a custom [Connectivity] instance for testing.
@@ -140,15 +143,19 @@ class FlutterNetwork implements ReactiveNetwork {
 
     final newOnlineStatus = _isConnected(results);
     _isOnline = newOnlineStatus;
+    if (!newOnlineStatus) _wasOffline = true;
 
     // Debounce to avoid rapid state changes
     _debounceTimer?.cancel();
     _debounceTimer = Timer(debounceDuration, () {
       if (_isDisposed || _connectivityController.isClosed) return;
 
-      // Only emit if the current state differs from the last emitted value
-      if (_lastEmittedValue != _isOnline) {
+      // Only emit if the state changed — or dropped and came back within the
+      // debounce window: requests may have failed or been held back during
+      // the drop, so listeners still need to hear about the reconnect.
+      if (_lastEmittedValue != _isOnline || (_isOnline && _wasOffline)) {
         _lastEmittedValue = _isOnline;
+        _wasOffline = false;
         _connectivityController.add(_isOnline);
       }
     });

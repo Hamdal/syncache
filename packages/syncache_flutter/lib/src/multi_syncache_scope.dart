@@ -89,8 +89,20 @@ class SyncacheScopeConfig<T> {
   /// The cache instance to provide.
   final Syncache<T> cache;
 
+  /// Replays this cache's outbox at startup; see
+  /// [SyncacheScope.resolvePendingMutation].
+  final Future<Mutation<T>> Function(PendingMutationRecord record)?
+  resolvePendingMutation;
+
+  /// Called when that recovery finished; see [SyncacheScope.onRecovered].
+  final void Function(int recovered)? onRecovered;
+
   /// Creates a [SyncacheScopeConfig].
-  const SyncacheScopeConfig(this.cache);
+  const SyncacheScopeConfig(
+    this.cache, {
+    this.resolvePendingMutation,
+    this.onRecovered,
+  });
 
   /// Builds a [SyncacheScope] widget with the given configuration.
   Widget _buildScope({
@@ -102,6 +114,8 @@ class SyncacheScopeConfig<T> {
       cache: cache,
       network: network,
       config: lifecycleConfig,
+      resolvePendingMutation: resolvePendingMutation,
+      onRecovered: onRecovered,
       child: child,
     );
   }
