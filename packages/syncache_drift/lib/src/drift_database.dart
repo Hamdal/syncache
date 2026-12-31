@@ -170,6 +170,10 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
   ///
   /// Parent directories are created if necessary.
   ///
+  /// The same file may be opened by several isolates. It uses a write-ahead
+  /// log, so SQLite keeps `-wal` and `-shm` files next to it; close the
+  /// database before copying the file.
+  ///
   /// A database written by a 0.6.0 release (schema v1) upgrades in place:
   /// the three nullable outbox columns are added with `ALTER TABLE`, so
   /// existing rows keep replaying with all new fields null. See
@@ -185,9 +189,18 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
     return LazyDatabase(() async {
       final file = File(path);
       await file.parent.create(recursive: true);
-      return NativeDatabase.createInBackground(file);
+      return NativeDatabase.createInBackground(file, setup: _configure);
     });
   }
+
+  /// Lets several connections use the file at once, e.g. the app and a
+  /// background isolate: with a write-ahead log readers and the writer do not
+  /// block each other, and a second writer waits its turn instead of failing
+  /// with "database is locked".
+  static DatabaseSetup get _configure => (db) {
+        db.execute('PRAGMA busy_timeout = 10000');
+        db.execute('PRAGMA journal_mode = WAL');
+      };
 
   /// In-place schema evolution. v1 (0.6.0) → v2 (0.7.0): the `mutation_outbox`
   /// table gains the nullable `entity_key`, `mutation_kind`, and `operation_id`
