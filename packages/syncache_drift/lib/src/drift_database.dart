@@ -200,12 +200,17 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
     });
   }
 
+  /// How long to wait for other connections before giving up with "database is
+  /// locked". Generous, because a slow device can need seconds per commit and
+  /// SQLite does not serve waiting connections in order.
+  static const _lockWait = Duration(seconds: 30);
+
   /// Lets several connections use the file at once, e.g. the app and a
   /// background isolate: with a write-ahead log readers and the writer do not
   /// block each other, and a second writer waits its turn instead of failing
   /// with "database is locked".
   static DatabaseSetup get _configure => (db) {
-        db.execute('PRAGMA busy_timeout = 10000');
+        db.execute('PRAGMA busy_timeout = ${_lockWait.inMilliseconds}');
         // Switching a file to WAL does not honor the busy timeout when
         // another connection is opening it too, so wait here. This runs on
         // the database's own isolate and blocks nothing else.
@@ -216,8 +221,7 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
             return;
           } on SqliteException catch (error) {
             const busy = 5;
-            if (error.resultCode != busy ||
-                waited.elapsed > const Duration(seconds: 10)) {
+            if (error.resultCode != busy || waited.elapsed > _lockWait) {
               rethrow;
             }
             sleep(const Duration(milliseconds: 10));
@@ -232,14 +236,18 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
   /// nullable, and `ADD COLUMN` never touches existing rows, so older records
   /// read back with those fields null and keep replaying.
   ///
-  /// Every step is **idempotent**. A process killed halfway leaves some steps
-  /// done and the old `user_version` in place, and an app and its background
-  /// isolate may open the file at the same moment and both do the work. In
-  /// either case failing on "already exists" would make the database
-  /// unusable, so steps that are already done are skipped.
+  /// All steps run in **one transaction**. Connections opening the file
+  /// together then wait for each other once instead of once per table, which
+  /// on slow storage could take longer than the busy timeout.
+  ///
+  /// Every step is **idempotent**. A process killed before the version is
+  /// stored leaves the steps done and the old `user_version` in place, and an
+  /// app and its background isolate may open the file at the same moment and
+  /// both do the work. In either case failing on "already exists" would make
+  /// the database unusable, so steps that are already done are skipped.
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        onCreate: (m) async {
+        onCreate: (m) => transaction(() async {
           for (final entity in allSchemaEntities) {
             if (entity is TableInfo) {
               await m.createTable(entity);
@@ -255,8 +263,8 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
               await m.create(entity);
             }
           }
-        },
-        onUpgrade: (m, from, to) async {
+        }),
+        onUpgrade: (m, from, to) => transaction(() async {
           final outbox = mutationOutboxEntries;
           if (from < 2) {
             await _addOutboxColumn(m, outbox.entityKey);
@@ -267,17 +275,12 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
             await _addOutboxColumn(m, outbox.invalidates);
             await _addOutboxColumn(m, outbox.invalidateTags);
           }
-        },
+        }),
       );
 
   Future<void> _addOutboxColumn(Migrator m, GeneratedColumn column) async {
     if (await _hasOutboxColumn(column.name)) return;
-    try {
-      await m.addColumn(mutationOutboxEntries, column);
-    } catch (_) {
-      // Another connection may have added it since the check.
-      if (!await _hasOutboxColumn(column.name)) rethrow;
-    }
+    await m.addColumn(mutationOutboxEntries, column);
   }
 
   /// Whether the file has the column, read from the file itself instead of
