@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+
+reviews:
+  profile: chill
+  # Comment only: never edit pull request descriptions, approve, or block.
+  high_level_summary: false
+  high_level_summary_in_walkthrough: true
+  auto_approvals:
+    enabled: false
+  auto_apply_labels: false
+  sequence_diagrams: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/*.g.dart"
+    - "!**/pubspec.lock"
+    - "!packages/*/example/{android,ios,linux,macos,web,windows}/**"
+  path_instructions:
+    - path: "packages/*/lib/**/*.dart"
+      instructions: >-
+        Look for lost or repeated writes, stale data overwriting newer data,
+        races across await points, and work that continues after dispose.
+        Saved records must stay readable after an upgrade. Public API needs
+        doc comments, and breaking changes need a BREAKING changelog entry.
+    - path: "packages/syncache/lib/**/*.dart"
+      instructions: Pure Dart. Must not import Flutter or a storage backend.
+    - path: "packages/{syncache_hive,syncache_drift}/**"
+      instructions: >-
+        Storage backends depend on syncache only, never on each other.
+    - path: "packages/*/test/**/*.dart"
+      instructions: >-
+        Bug fixes need a regression test. Flag tests that wait a fixed time
+        instead of waiting for a result.
+    - path: "packages/*/CHANGELOG.md"
+      instructions: >-
+        Entries are short, describe what changes for users, and follow Keep a
+        Changelog.
+  # No generated commits.
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+  pre_merge_checks:
+    docstrings:
+      mode: "off"
+
+chat:
+  art: false
+
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - CONTRIBUTING.md
+
+issue_enrichment:
+  planning:
+    auto_planning:
+      enabled: false
