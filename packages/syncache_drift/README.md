@@ -25,16 +25,12 @@ Add `syncache_drift` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  syncache: ^0.7.1
-  syncache_drift: ^0.7.1
+  syncache: ^0.7.2
+  syncache_drift: ^0.7.2
 ```
 
-For Flutter apps, also add the SQLite binaries:
-
-```yaml
-dependencies:
-  sqlite3_flutter_libs: ^0.5.0
-```
+SQLite itself is included. Remove `sqlite3_flutter_libs` if your app still
+depends on it: it is no longer needed since drift 2.32.0.
 
 ### Backend dependency stance
 

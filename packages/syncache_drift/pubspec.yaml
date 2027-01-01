@@ -3,7 +3,7 @@ description: >-
   Drift (SQLite) storage backend for Syncache. Provides durable persistent
   caching with full support for tag-based invalidation, pattern matching, and
   a mutation outbox sharing one SQL connection with the cache.
-version: 0.7.1
+version: 0.7.2
 repository: https://github.com/Hamdal/syncache
 homepage: https://github.com/Hamdal/syncache
 issue_tracker: https://github.com/Hamdal/syncache/issues
@@ -18,8 +18,8 @@ environment:
   sdk: ^3.0.0
 
 dependencies:
-  syncache: ^0.7.1
-  drift: ^2.20.0
+  syncache: ^0.7.2
+  drift: ^2.34.0
 
 # Local development: resolve the sibling package from this repository
 # instead of pub.dev. Committed (rather than using a pubspec_overrides.yaml)
@@ -30,7 +30,8 @@ dependency_overrides:
     path: ../syncache
 
 dev_dependencies:
-  drift_dev: ^2.20.0
+  drift_dev: ^2.34.0
   build_runner: ^2.4.0
   lints: ^6.1.0
+  sqlite3: ^3.0.0
   test: ^1.34.0
