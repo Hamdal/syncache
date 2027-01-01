@@ -12,10 +12,15 @@
 - An app and a background isolate can open the same file at the same moment,
   also when it is new or needs an upgrade. One of them could fail with "already
   exists", "duplicate column name", or "database is locked".
+- Writes wait up to 30 seconds for another connection. In Android and Linux
+  debug builds they could fail with "database is locked" almost immediately.
+- Creating or upgrading the database completes as a whole or not at all.
 
 ### Changed
 
 - `syncache` dependency constraint bumped to `^0.7.2`.
+- Requires `drift` 2.34.0 or newer, which includes SQLite. Remove
+  `sqlite3_flutter_libs` from your app if you have it.
 
 ## 0.7.1
 

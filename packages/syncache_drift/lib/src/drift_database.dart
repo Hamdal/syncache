@@ -157,8 +157,7 @@ class MutationOutboxEntries extends Table {
 ///
 /// This class uses `package:drift/native.dart` for its convenience
 /// constructors ([openFile] and [inMemory]), which are available on
-/// native platforms (mobile, desktop, server). Flutter apps should add
-/// `sqlite3_flutter_libs` to ship the SQLite binaries. Web builds can still
+/// native platforms (mobile, desktop, server). Web builds can still
 /// use the default constructor with a `WasmDatabase` executor.
 ///
 /// See also:
@@ -209,19 +208,35 @@ class SyncacheDriftDatabase extends _$SyncacheDriftDatabase {
   /// background isolate: with a write-ahead log readers and the writer do not
   /// block each other, and a second writer waits its turn instead of failing
   /// with "database is locked".
+  ///
+  /// Waiting blocks only the database's own isolate.
   static DatabaseSetup get _configure => (db) {
-        db.execute('PRAGMA busy_timeout = ${_lockWait.inMilliseconds}');
-        // Switching a file to WAL does not honor the busy timeout when
-        // another connection is opening it too, so wait here. This runs on
-        // the database's own isolate and blocks nothing else.
-        final waited = Stopwatch()..start();
+        final waited = Stopwatch();
+        // Not `PRAGMA busy_timeout`: it adds up the sleeps it asked for, not
+        // the time that passed. On Android and Linux the Dart profiler, which
+        // is on in debug builds, cuts those sleeps short, and a timeout of
+        // seconds is over in a fraction of that.
+        db.busyHandler = (attempts) {
+          if (attempts == 0) {
+            waited
+              ..reset()
+              ..start();
+          }
+          if (waited.elapsed > _lockWait) return false;
+          sleep(const Duration(milliseconds: 10));
+          return true;
+        };
+
+        // Switching a file to WAL does not always call the handler when
+        // another connection is opening it too, so wait here as well.
+        final switching = Stopwatch()..start();
         while (true) {
           try {
             db.execute('PRAGMA journal_mode = WAL');
             return;
           } on SqliteException catch (error) {
             const busy = 5;
-            if (error.resultCode != busy || waited.elapsed > _lockWait) {
+            if (error.resultCode != busy || switching.elapsed > _lockWait) {
               rethrow;
             }
             sleep(const Duration(milliseconds: 10));
